@@ -56,4 +56,88 @@ cd frontend && npm ci && npm run dev           # UI on :5173
 
 The API sends no CORS headers, so the Vite dev server proxies `/api` to it. To proxy to a different API port, set `API_URL`, e.g. `API_URL=http://localhost:4000 npm run dev`. A production deployment needs the same thing: serve `frontend/dist` and `/api` from one origin, e.g. behind a reverse proxy.
 
-`npm test` (Vitest + jsdom) covers the store's optimistic updates and rollback, and the accessibility contract: labels, `aria-invalid`/`aria-describedby`, the live region, and focus after a status change.
+`npm test` (Vitest + jsdom) covers the store's optimistic updates and rollback, and the accessibility contract: labels, `aria-invalid`/`aria-describedby`, the live region, focus after a status change, and the priority badge, at-risk indicator and reasons disclosure.
+
+## AI Feature: Priority & Delivery Risk
+
+**This is a rule-based mock, not machine learning.** It is a fixed formula with hand-picked weights. It is built behind the same interface a real model would use, so a trained model can replace it later.
+
+Every order in the API response carries two computed fields; both are `null` for COMPLETED orders:
+
+```json
+"priority": { "score": 68, "level": "MEDIUM", "reasons": ["Due in 2 days", "Projected 1 day late"] },
+"delivery": { "projectedFinishDate": "2026-12-13", "atRisk": true, "daysLate": 1 }
+```
+
+### Priority score
+
+```
+urgency = 1 if due today or overdue, 0 if due in 30+ days, linear in between
+volume  = log10(quantity) / log10(1,000,000), clamped to 0–1
+score   = round(100 × (0.6 × urgency + 0.4 × volume))
+level   = HIGH if score ≥ 70, MEDIUM if score ≥ 40, otherwise LOW
+```
+
+- **Weights.** Urgency gets 0.6, volume 0.4: a deadline matters more than size. One consequence: an order due in 30 days or later can score at most 40 (MEDIUM), however large it is.
+- **Why a log scale for volume.** Quantities run from 1 to 1,000,000. On a linear scale, every order under about 50,000 units would get a volume score near zero. On a log scale, going from 10 to 100 units counts as much as going from 10,000 to 100,000, which matches how a planner perceives "large".
+- **Level overrides.** These raise the level, never the score, and the reasons say so:
+  - An overdue order is always **HIGH**. Without this rule, an overdue 10-unit order would score 67 and show as MEDIUM. Instead it shows as HIGH with the reason "Overdue by 1 day: raised to HIGH".
+  - An order projected to finish late (see below) is at least **MEDIUM**, not HIGH. With a long backlog, many orders become at risk at once, and HIGH would stop meaning anything.
+- **Dates.** Day differences are computed on `YYYY-MM-DD` strings against today's business date in Asia/Kuala_Lumpur, so the result doesn't depend on the server's time zone.
+- **Configuration.** All weights and thresholds live in one config object, `RULES`, in [`backend/src/orders/priority.js`](backend/src/orders/priority.js).
+
+### Delivery risk
+
+The delivery projection estimates when each open order will finish at a fixed production capacity and flags orders that will miss their due date.
+
+- **Capacity:** `DAILY_CAPACITY` units per day (environment variable, default 1000). An invalid value stops the server at startup.
+- **Queue:** open orders (PENDING and IN_PROGRESS) are produced in list order: due date, then id.
+- **Projection:** the total quantity of all open orders up to and including this one, divided by capacity and rounded up, is the number of production days. Today counts as production day 1. If the projected finish date is after the due date, the order is `atRisk` and `daysLate` gives the gap.
+- **Status filter and pagination don't affect it.** The running total always covers every open order, including those on other pages or hidden by the status filter.
+
+Assumptions. Each one is a place where a real model would do better:
+
+- **No partial-progress tracking.** An IN_PROGRESS order still counts its full quantity, so projections are pessimistic for orders that are partly done.
+- **Fixed capacity.** Capacity is the same every calendar day: weekends included, with no holidays, downtime or per-product rates.
+- **Strict queue order.** Production follows due-date order exactly, one order at a time. There is no parallel work and no re-sequencing.
+
+### Computed on read, never stored
+
+Both values depend on today's date and on the rest of the queue. An order nobody touches becomes more urgent every day, and completing one order moves up every order behind it. A stored score would be stale by the next morning, so they are computed on each read.
+
+For the same reason, the API offers **no sorting or filtering by priority** (`?sort=priority` is rejected as an unknown parameter). Sorting would need the score inside SQL:
+
+- the date maths would have to be written once per dialect: `julianday()` on SQLite, date subtraction on PostgreSQL;
+- the score changes at midnight with no write, so an index on it can't be maintained.
+
+**Scaling path.** If priority sorting becomes necessary, add a daily job (just after midnight, Asia/Kuala_Lumpur) that computes the scores and writes them to an indexed `priority_score` column. Have it also recompute an order whenever that order changes. The API would then sort on that column, with the caveat that values are up to a day old.
+
+### Live updates
+
+After a **Complete**, the dashboard reloads the current page, so the orders behind it show their new projections. Start and Pause leave the queue unchanged and don't reload. Changes made by *other* users are not reflected until the next reload. Live updates over WebSocket or server-sent events (SSE) are future work.
+
+### Replacing the mock with a real model
+
+The order service depends only on a scorer interface, defined in [`backend/src/orders/scorer.js`](backend/src/orders/scorer.js):
+
+```
+score(items, { today }) → Promise<Array<{ priority, delivery }>>
+items: [{ order, unitsThrough }]   // unitsThrough = open units queued up to and including the order
+```
+
+It is async and batched, so a remote model can score a whole page in one call. `createApp({ scorer })` injects it.
+
+The service already calls the scorer outside database transactions, so a slow model never holds a lock. A trained model would plug in there without changes to the service, the routes or the frontend:
+
+- **Training data:** historical lead times and actual production rates per product, taken from the `order_status_events` audit trail (time from PENDING to IN_PROGRESS to COMPLETED).
+- **Predictions:** a finish-date distribution, so `atRisk` becomes a probability, not a yes/no.
+- **Rankings:** priority would be learned from which orders planners actually expedited.
+
+### Portability notes
+
+Both new portability points are marked `PORTABILITY:` in [`backend/src/orders/order.repository.js`](backend/src/orders/order.repository.js), next to the existing ones:
+
+- **Window function.** `SUM(quantity) OVER (ORDER BY due_date, id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)` is standard SQL: SQLite ≥ 3.25 (the bundled `better-sqlite3` ships 3.49) and PostgreSQL ≥ 8.4.
+  - The frame is spelled out: the default `RANGE` frame would also add rows that tie on the sort key.
+  - It runs in a CTE over all open orders, which is LEFT JOINed onto the page.
+- **bigint sum.** On PostgreSQL, `SUM()` of an integer column is `bigint`, which node-postgres returns as a string; SQLite returns a number. The repository converts it with `Number()`, the same as `COUNT(*)`.

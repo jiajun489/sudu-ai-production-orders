@@ -8,3 +8,6 @@ export const TRANSITIONS = Object.freeze({
 });
 
 export const canTransition = (from, to) => TRANSITIONS[from].includes(to);
+
+/** Statuses that still need production capacity: the delivery queue. */
+export const OPEN_STATUSES = ['PENDING', 'IN_PROGRESS'];

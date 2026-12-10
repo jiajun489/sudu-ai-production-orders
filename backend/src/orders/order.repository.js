@@ -1,3 +1,5 @@
+import { OPEN_STATUSES } from './status.js';
+
 // PORTABILITY: node-postgres returns TIMESTAMPTZ as a Date; SQLite returns the TEXT we stored
 // (always written by the app as Date#toISOString()). Normalising here makes both identical.
 const toIso = (value) => (value instanceof Date ? value.toISOString() : value);
@@ -14,21 +16,66 @@ const toOrder = (row) => ({
   updatedAt: toIso(row.updated_at),
 });
 
+// PORTABILITY: SUM(integer) is bigint on pg, which node-postgres returns as a string; SQLite
+// returns a number. NULL (a COMPLETED order, outside the queue) stays null.
+const toQueued = (row) => ({
+  order: toOrder(row),
+  unitsThrough: row.units_through == null ? null : Number(row.units_through),
+});
+
 /** @param db a knex instance or transaction */
 export function createOrderRepository(db) {
   const orders = () => db('production_orders');
 
+  /**
+   * Orders joined to their place in the delivery queue: `units_through` is the total quantity of
+   * all open orders up to and including this one, in list order. The CTE always spans every open
+   * order, so the sum is right whatever page or status filter the outer query applies.
+   * PORTABILITY: window functions are standard SQL (SQLite >= 3.25, pg >= 8.4). The frame is
+   * spelled out: the default RANGE frame would also sum peer rows with an equal sort key.
+   */
+  const queued = () =>
+    db
+      .with('open_queue', (q) =>
+        q
+          .from('production_orders')
+          .whereIn('status', OPEN_STATUSES)
+          .select(
+            'id',
+            db.raw(
+              'SUM(quantity) OVER (ORDER BY due_date, id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS units_through',
+            ),
+          ),
+      )
+      .from('production_orders as o')
+      .leftJoin('open_queue as q', 'q.id', 'o.id')
+      .select('o.*', 'q.units_through');
+
   return {
+    /** One page of `{ order, unitsThrough }`, plus the total count for the filter. */
     async list({ status, limit, offset }) {
-      const filtered = orders().modify((q) => {
-        if (status) q.where({ status });
-      });
       const [rows, [{ total }]] = await Promise.all([
-        filtered.clone().orderBy([{ column: 'due_date' }, { column: 'id' }]).limit(limit).offset(offset),
-        filtered.clone().count({ total: '*' }),
+        queued()
+          .modify((q) => {
+            if (status) q.where('o.status', status);
+          })
+          .orderBy([{ column: 'o.due_date' }, { column: 'o.id' }])
+          .limit(limit)
+          .offset(offset),
+        orders()
+          .modify((q) => {
+            if (status) q.where({ status });
+          })
+          .count({ total: '*' }),
       ]);
       // PORTABILITY: pg returns COUNT(*) as a string (bigint); SQLite returns a number.
-      return { rows: rows.map(toOrder), total: Number(total) };
+      return { rows: rows.map(toQueued), total: Number(total) };
+    },
+
+    /** `{ order, unitsThrough }` for one order, or null. */
+    async findQueued(id) {
+      const row = await queued().where('o.id', id).first();
+      return row ? toQueued(row) : null;
     },
 
     async findById(id) {

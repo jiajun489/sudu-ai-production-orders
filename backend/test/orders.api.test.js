@@ -1,6 +1,7 @@
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
+import { createRuleBasedScorer } from '../src/orders/scorer.js';
 import { DB_CLIENT, createTestDb, fixedClock, resetDb } from './helpers.js';
 
 const input = { productName: 'Widget', quantity: 10, dueDate: '2026-12-20' };
@@ -18,6 +19,9 @@ const expectedOrder = {
   createdAt: '2026-12-10T02:00:00.000Z',
   updatedAt: '2026-12-10T02:00:00.000Z',
   allowedTransitions: ['IN_PROGRESS'],
+  // Due in 10 days, 10 units: 60 − 20 + (20/3)·log10(10) = 46.7. One day of capacity finishes today.
+  priority: { score: 47, level: 'MEDIUM', reasons: ['Due in 10 days'] },
+  delivery: { projectedFinishDate: '2026-12-10', atRisk: false, daysLate: 0 },
 };
 
 // The error envelope is an exact contract: toEqual fails on any extra or missing key.
@@ -95,6 +99,88 @@ describe(`orders API [${DB_CLIENT}]`, () => {
       ['sort=priority', ''], // unknown parameter: reported on the object itself
     ])('400 VALIDATION_ERROR for ?%s', async (query, path) => {
       await expectJsonError(await api.get(`/api/orders?${query}`), 400, validationError(path));
+    });
+  });
+
+  describe('priority and delivery', () => {
+    // 100 units/day keeps the queue arithmetic small. Today is 2026-12-10 (fixedClock).
+    const withScorer = (options) =>
+      request(createApp({ db, clock: fixedClock, scorer: createRuleBasedScorer(options) }));
+    const smallPlant = () => withScorer({ dailyCapacity: 100 });
+
+    const moveTo = async (order, ...statuses) => {
+      let current = order;
+      for (const status of statuses) {
+        current = (await api.patch(`/api/orders/${current.id}`).send({ status, version: current.version }).expect(200)).body;
+      }
+      return current;
+    };
+
+    // Queue (due date, id): done(COMPLETED, excluded) → started(150) → onTime(100) → pushed(60).
+    // Running totals 150 / 250 / 310 units = 2 / 3 / 4 production days, today counting as day 1.
+    async function seedQueue() {
+      const done = await moveTo(await createOrder({ ...input, quantity: 500, dueDate: '2026-12-10' }), 'IN_PROGRESS', 'COMPLETED');
+      const started = await moveTo(await createOrder({ ...input, quantity: 150, dueDate: '2026-12-11' }), 'IN_PROGRESS');
+      const onTime = await createOrder({ ...input, quantity: 100, dueDate: '2026-12-12' });
+      const pushed = await createOrder({ ...input, quantity: 60, dueDate: '2026-12-12' });
+      return { done, started, onTime, pushed };
+    }
+
+    // On its own, 60 units would finish today. The 250 units ahead of it push it a day late.
+    const pushedPriority = {
+      score: 68, // 60 − 4 + (20/3)·log10(60) = 67.9; MEDIUM already, so at-risk raises nothing
+      level: 'MEDIUM',
+      reasons: ['Due in 2 days', 'Projected 1 day late'],
+    };
+    const pushedDelivery = { projectedFinishDate: '2026-12-13', atRisk: true, daysLate: 1 };
+
+    it('projects each open order across the whole queue, not just the current page', async () => {
+      const { done, started, onTime, pushed } = await seedQueue();
+
+      const page1 = (await smallPlant().get('/api/orders?limit=2&page=1').expect(200)).body.data;
+      expect(page1.map((o) => o.id)).toEqual([done.id, started.id]);
+      expect(page1[0]).toMatchObject({ status: 'COMPLETED', priority: null, delivery: null });
+      expect(page1[1].delivery).toEqual({ projectedFinishDate: '2026-12-11', atRisk: false, daysLate: 0 });
+
+      const page2 = (await smallPlant().get('/api/orders?limit=2&page=2').expect(200)).body.data;
+      expect(page2.map((o) => o.id)).toEqual([onTime.id, pushed.id]);
+      expect(page2[0].delivery).toEqual({ projectedFinishDate: '2026-12-12', atRisk: false, daysLate: 0 });
+      expect(page2[1]).toEqual({ ...pushed, priority: pushedPriority, delivery: pushedDelivery });
+    });
+
+    it('counts IN_PROGRESS orders in the queue even when the status filter hides them', async () => {
+      const { pushed } = await seedQueue();
+      const pending = (await smallPlant().get('/api/orders?status=PENDING').expect(200)).body.data;
+      expect(pending.find((o) => o.id === pushed.id).delivery).toEqual(pushedDelivery);
+    });
+
+    it('changes with the daily capacity', async () => {
+      const { pushed } = await seedQueue();
+      const at1000 = (await api.get('/api/orders').expect(200)).body.data.find((o) => o.id === pushed.id);
+      expect(at1000.delivery).toEqual({ projectedFinishDate: '2026-12-10', atRisk: false, daysLate: 0 });
+      expect(at1000.priority.reasons).toEqual(['Due in 2 days']);
+    });
+
+    it('returns null priority and delivery from PATCH to COMPLETED, and the queue behind it moves up', async () => {
+      const { started, pushed } = await seedQueue();
+      const res = await smallPlant()
+        .patch(`/api/orders/${started.id}`)
+        .send({ status: 'COMPLETED', version: started.version })
+        .expect(200);
+      expect(res.body).toMatchObject({ status: 'COMPLETED', priority: null, delivery: null });
+
+      // 160 units: 2 production days, finishing on 2026-12-11, a day before it is due.
+      const after = (await smallPlant().get('/api/orders').expect(200)).body.data.find((o) => o.id === pushed.id);
+      expect(after.delivery).toEqual({ projectedFinishDate: '2026-12-11', atRisk: false, daysLate: 0 });
+    });
+
+    it('is computed on read: a later day gives a different answer without any write', async () => {
+      const order = await createOrder({ ...input, dueDate: '2026-12-11' });
+      const later = request(createApp({ db, clock: { now: () => new Date('2026-12-13T02:00:00.000Z') } }));
+      const [read] = (await later.get('/api/orders').expect(200)).body.data;
+      expect(read.priority).toEqual({ score: 67, level: 'HIGH', reasons: ['Overdue by 2 days: raised to HIGH', 'Projected 2 days late'] });
+      expect(read.delivery).toEqual({ projectedFinishDate: '2026-12-13', atRisk: true, daysLate: 2 });
+      expect({ ...read, priority: order.priority, delivery: order.delivery }).toEqual(order);
     });
   });
 

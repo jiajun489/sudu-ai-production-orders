@@ -2,9 +2,8 @@ import { InvalidTransitionError, NotFoundError, ValidationError, VersionConflict
 import { businessDate, systemClock } from '../lib/clock.js';
 import { createOrderRepository } from './order.repository.js';
 import { createOrderBody } from './order.schemas.js';
+import { createRuleBasedScorer } from './scorer.js';
 import { TRANSITIONS, canTransition } from './status.js';
-
-const present = (order) => ({ ...order, allowedTransitions: TRANSITIONS[order.status] });
 
 const notFound = (id) => new NotFoundError(`Order ${id} not found`, { id });
 
@@ -16,8 +15,26 @@ const versionConflict = (current) =>
 
 const formatOrderNo = (day, seq) => `PO-${day.replaceAll('-', '')}-${String(seq).padStart(4, '0')}`;
 
-export function createOrderService({ db, clock = systemClock }) {
+/** @param scorer see scorer.js for the interface; the rule-based scorer is the default. */
+export function createOrderService({ db, clock = systemClock, scorer = createRuleBasedScorer() }) {
   const inTransaction = (fn) => db.transaction((trx) => fn(createOrderRepository(trx)));
+
+  /**
+   * Adds the derived fields to `{ order, unitsThrough }` items. Priority and delivery are computed
+   * on every read and never stored: both depend on today's date and on the rest of the queue.
+   */
+  async function present(items) {
+    const assessments = await scorer.score(items, { today: businessDate(clock.now()) });
+    return items.map(({ order }, i) => ({
+      ...order,
+      allowedTransitions: TRANSITIONS[order.status],
+      priority: assessments[i].priority,
+      delivery: assessments[i].delivery,
+    }));
+  }
+
+  // Runs after commit, outside the transaction, so a slow (e.g. remote) scorer never holds locks.
+  const presentById = async (id) => (await present([await createOrderRepository(db).findQueued(id)]))[0];
 
   return {
     async list({ status, page, limit }) {
@@ -26,7 +43,7 @@ export function createOrderService({ db, clock = systemClock }) {
         limit,
         offset: (page - 1) * limit,
       });
-      return { data: rows.map(present), meta: { page, limit, total } };
+      return { data: await present(rows), meta: { page, limit, total } };
     },
 
     async create(input) {
@@ -45,7 +62,7 @@ export function createOrderService({ db, clock = systemClock }) {
       }
       const timestamp = now.toISOString();
 
-      return inTransaction(async (repo) => {
+      const id = await inTransaction(async (repo) => {
         const orderNo = formatOrderNo(today, await repo.nextOrderSeq(today));
         await repo.insert({
           orderNo,
@@ -59,15 +76,16 @@ export function createOrderService({ db, clock = systemClock }) {
         });
         const order = await repo.findByOrderNo(orderNo);
         await repo.insertStatusEvent({ orderId: order.id, fromStatus: null, toStatus: 'PENDING', createdAt: timestamp });
-        return present(order);
+        return order.id;
       });
+      return presentById(id);
     },
 
     async updateStatus(id, { status: target, version }) {
-      return inTransaction(async (repo) => {
+      await inTransaction(async (repo) => {
         const current = await repo.findById(id);
         if (!current) throw notFound(id);
-        if (current.status === target) return present(current); // idempotent; version deliberately not checked
+        if (current.status === target) return; // idempotent; version deliberately not checked
         if (current.version !== version) throw versionConflict(current);
         if (!canTransition(current.status, target)) {
           throw new InvalidTransitionError(`Cannot change status from ${current.status} to ${target}`, {
@@ -82,14 +100,14 @@ export function createOrderService({ db, clock = systemClock }) {
         if (changed === 0) {
           // Lost a race after our read. Same rule order as above: target already reached wins.
           const fresh = await repo.findById(id);
-          if (fresh?.status === target) return present(fresh);
+          if (fresh?.status === target) return;
           if (!fresh) throw notFound(id);
           throw versionConflict(fresh);
         }
 
         await repo.insertStatusEvent({ orderId: id, fromStatus: current.status, toStatus: target, createdAt: updatedAt });
-        return present(await repo.findById(id));
       });
+      return presentById(id);
     },
   };
 }

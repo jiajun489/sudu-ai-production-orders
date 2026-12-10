@@ -2,6 +2,7 @@
 import { computed, nextTick } from 'vue';
 import { useOrdersStore } from '../stores/orders.js';
 import { STATUS_ICONS, STATUS_LABELS } from '../orders/status.js';
+import PriorityCell from './PriorityCell.vue';
 import StatusButton from './StatusButton.vue';
 
 const props = defineProps({
@@ -24,6 +25,8 @@ const summary = computed(() => {
 
 async function onSelect(order, target, trigger) {
   const orderEl = trigger.closest('[data-order]'); // keyed by order id, so it survives re-renders
+  const listEl = trigger.closest('[data-order-list]'); // the layout (table or cards) the user is in
+  const index = [...(listEl?.querySelectorAll('[data-order]') ?? [])].indexOf(orderEl);
   const { orderNo } = order;
   try {
     await store.updateStatus(order.id, target);
@@ -32,18 +35,27 @@ async function onSelect(order, target, trigger) {
     const reloaded = err.code === 'VERSION_CONFLICT' ? ' The list has been reloaded; check the order and try again.' : '';
     emit('notify', { type: 'error', text: `Order ${orderNo} was not updated: ${err.message}.${reloaded}` });
   }
-  restoreFocus(orderEl);
+  restoreFocus(orderEl, listEl, index);
 }
 
 // The clicked button disappears once the order's allowed transitions change (in the card layout
 // its whole actions block does), which drops focus to <body>. Put it back on the same order:
-// its first action, or its status if none are left.
-async function restoreFocus(orderEl) {
+// its first action, or its status if none are left. Completing an order reloads the page, which
+// can drop the order from it (e.g. under the In progress filter); then take the order that moved
+// into its place, or the empty-state message if none is left.
+async function restoreFocus(orderEl, listEl, index) {
   await nextTick();
   const active = document.activeElement;
   if (active && active !== document.body && active.isConnected) return; // user already moved on
-  if (!orderEl?.isConnected) return;
-  const target = orderEl.querySelector('[data-order-actions] button') ?? orderEl.querySelector('[data-status]');
+  if (!listEl?.isConnected) return;
+  let el = orderEl?.isConnected ? orderEl : null;
+  if (!el) {
+    const rows = listEl.querySelectorAll('[data-order]');
+    el = rows[Math.min(index, rows.length - 1)];
+  }
+  const target = el
+    ? (el.querySelector('[data-order-actions] button') ?? el.querySelector('[data-status]'))
+    : listEl.querySelector('[data-empty]');
   target?.focus();
 }
 </script>
@@ -51,7 +63,7 @@ async function restoreFocus(orderEl) {
 <template>
   <div class="orders" :aria-busy="loading ? 'true' : 'false'">
     <!-- Desktop: data table. Hidden below 640px (display:none also removes it from the a11y tree). -->
-    <table class="orders-table">
+    <table class="orders-table" data-order-list>
       <caption>
         <!-- The visible "Orders" heading sits right above; the name is for screen-reader table navigation. -->
         <span class="visually-hidden">Production orders: </span>
@@ -63,6 +75,7 @@ async function restoreFocus(orderEl) {
           <th scope="col">Product</th>
           <th scope="col" class="num">Quantity</th>
           <th scope="col">Due date</th>
+          <th scope="col">Priority</th>
           <th scope="col">Status</th>
           <th scope="col">Actions</th>
         </tr>
@@ -73,6 +86,7 @@ async function restoreFocus(orderEl) {
           <td>{{ order.productName }}</td>
           <td class="num">{{ order.quantity.toLocaleString() }}</td>
           <td><time :datetime="order.dueDate">{{ order.dueDate }}</time></td>
+          <td class="priority-cell"><PriorityCell :order="order" /></td>
           <td>
             <span class="status" :class="`status--${order.status}`" tabindex="-1" data-status>
               <span class="status-icon" aria-hidden="true">{{ STATUS_ICONS[order.status] }}</span>
@@ -92,13 +106,13 @@ async function restoreFocus(orderEl) {
           </td>
         </tr>
         <tr v-if="orders.length === 0 && !loading">
-          <td colspan="6" class="empty">No orders to show.</td>
+          <td colspan="7" class="empty" tabindex="-1" data-empty>No orders to show.</td>
         </tr>
       </tbody>
     </table>
 
     <!-- Mobile: card list. -->
-    <div class="orders-cards">
+    <div class="orders-cards" data-order-list>
       <p class="cards-summary">{{ summary }}</p>
       <ul v-if="orders.length" class="card-list">
         <li v-for="order in orders" :key="order.id" class="card" data-order>
@@ -109,6 +123,10 @@ async function restoreFocus(orderEl) {
             <div>
               <dt>Due date</dt>
               <dd><time :datetime="order.dueDate">{{ order.dueDate }}</time></dd>
+            </div>
+            <div>
+              <dt>Priority</dt>
+              <dd><PriorityCell :order="order" /></dd>
             </div>
             <div>
               <dt>Status</dt>
@@ -130,7 +148,7 @@ async function restoreFocus(orderEl) {
           </div>
         </li>
       </ul>
-      <p v-else-if="!loading" class="empty">No orders to show.</p>
+      <p v-else-if="!loading" class="empty" tabindex="-1" data-empty>No orders to show.</p>
     </div>
   </div>
 </template>
@@ -170,6 +188,9 @@ time {
   font-family: var(--font-mono);
   font-weight: 600;
   white-space: nowrap;
+}
+.priority-cell {
+  min-width: 11rem;
 }
 .num {
   text-align: right;

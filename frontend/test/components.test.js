@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import OrderDashboard from '../src/components/OrderDashboard.vue';
 import OrderForm from '../src/components/OrderForm.vue';
+import PriorityCell from '../src/components/PriorityCell.vue';
 import StatusButton from '../src/components/StatusButton.vue';
 import { businessToday } from '../src/orders/status.js';
 import { deferred, json, order, stubFetch } from './helpers.js';
@@ -109,6 +110,66 @@ describe('StatusButton', () => {
   });
 });
 
+describe('PriorityCell', () => {
+  const mountCell = (overrides = {}) => mount(PriorityCell, { props: { order: order(overrides) }, attachTo: document.body });
+  const atRisk = {
+    priority: { score: 17, level: 'MEDIUM', reasons: ['Due in 25 days', 'Projected 4 days late: raised to MEDIUM'] },
+    delivery: { projectedFinishDate: '2027-01-08', atRisk: true, daysLate: 4 },
+  };
+
+  it.each([
+    ['HIGH', 'High', '▲'],
+    ['MEDIUM', 'Medium', '◆'],
+    ['LOW', 'Low', '▽'],
+  ])('shows %s as level text, a decorative icon and the score, not color alone', (level, text, icon) => {
+    const badge = mountCell({ priority: { score: 82, level, reasons: [] } }).get('[data-priority]');
+    expect(badge.text()).toContain(text);
+    expect(badge.text()).toContain('82');
+    expect(badge.get('.priority-icon').text()).toBe(icon);
+    expect(badge.get('.priority-icon').attributes('aria-hidden')).toBe('true');
+    expect(badge.get('.visually-hidden').text()).toBe(', score'); // read as "High, score 82"
+  });
+
+  it('shows the at-risk indicator with the projected finish date and days late, in text', () => {
+    const risk = mountCell(atRisk).get('[data-at-risk]');
+    expect(risk.text()).toMatch(/At risk:\s*projected to finish\s*2027-01-08,\s*4 days late/);
+    expect(risk.get('time').attributes('datetime')).toBe('2027-01-08');
+    expect(risk.get('[aria-hidden="true"]').text()).toBe('⚠');
+  });
+
+  it('shows no at-risk indicator for an order that is on time', () => {
+    expect(mountCell().find('[data-at-risk]').exists()).toBe(false);
+  });
+
+  it('reveals the reasons with a disclosure button that names its order and the list it controls', async () => {
+    const w = mountCell({ orderNo: 'PO-20261210-0007', ...atRisk });
+    const toggle = w.get('button.reasons-toggle');
+    const list = w.get(`#${toggle.attributes('aria-controls')}`);
+    expect(toggle.attributes('aria-label')).toBe('Reasons, order PO-20261210-0007');
+    expect(toggle.text()).toContain('Reasons'); // the accessible name starts with the visible text
+    expect(toggle.attributes('aria-expanded')).toBe('false');
+    expect(list.attributes('hidden')).toBeDefined();
+
+    toggle.element.focus();
+    await toggle.trigger('click'); // a native <button>: Enter and Space fire click
+    expect(toggle.attributes('aria-expanded')).toBe('true');
+    expect(list.attributes('hidden')).toBeUndefined();
+    expect(list.findAll('li').map((li) => li.text())).toEqual(atRisk.priority.reasons);
+    expect(document.activeElement).toBe(toggle.element);
+
+    await toggle.trigger('click');
+    expect(toggle.attributes('aria-expanded')).toBe('false');
+    expect(list.attributes('hidden')).toBeDefined();
+  });
+
+  it('shows a dash with a text alternative for a completed order', () => {
+    const w = mountCell({ status: 'COMPLETED', allowedTransitions: [], priority: null, delivery: null });
+    expect(w.find('[data-priority]').exists()).toBe(false);
+    expect(w.find('button').exists()).toBe(false);
+    expect(w.get('[data-priority-none] .visually-hidden').text()).toBe('None (completed)');
+  });
+});
+
 describe('OrderForm', () => {
   const mountForm = () => mount(OrderForm, { global: { plugins: [pinia] }, attachTo: document.body });
 
@@ -203,7 +264,8 @@ describe('OrderDashboard', () => {
     const w = await mountDashboard([order()]);
     expect(w.get('table caption').text()).toContain('Production orders');
     const headers = w.findAll('thead th');
-    expect(headers).toHaveLength(6);
+    expect(headers).toHaveLength(7);
+    expect(headers.map((th) => th.text())).toContain('Priority');
     for (const th of headers) expect(th.attributes('scope')).toBe('col');
   });
 
@@ -227,7 +289,7 @@ describe('OrderDashboard', () => {
     expect(region.text()).toBe('');
 
     fetch.mockResolvedValueOnce(json(200, order({ status: 'IN_PROGRESS', version: 2, allowedTransitions: ['PENDING', 'COMPLETED'] })));
-    await w.get('tbody button').trigger('click');
+    await w.get('tbody button.status-button').trigger('click');
     await flushPromises();
     expect(region.text()).toContain('Order PO-20261210-0001 moved to In progress.');
   });
@@ -236,7 +298,7 @@ describe('OrderDashboard', () => {
     const w = await mountDashboard([order()]);
     const reply = deferred();
     fetch.mockReturnValueOnce(reply.promise);
-    await w.get('tbody button').trigger('click');
+    await w.get('tbody button.status-button').trigger('click');
     expect(w.get('tbody [data-status]').text()).toContain('In progress');
     expect(w.get('tbody [data-status]').text()).toContain('(saving…)');
 
@@ -248,9 +310,11 @@ describe('OrderDashboard', () => {
 
   it('keeps focus on the same order after its button is replaced', async () => {
     const w = await mountDashboard([order()]);
-    const btn = w.get('tbody button');
+    const btn = w.get('tbody button.status-button');
     btn.element.focus();
-    fetch.mockResolvedValueOnce(json(200, order({ status: 'COMPLETED', version: 2, allowedTransitions: [] })));
+    const completed = order({ status: 'COMPLETED', version: 2, allowedTransitions: [], priority: null, delivery: null });
+    fetch.mockResolvedValueOnce(json(200, completed));
+    fetch.mockResolvedValueOnce(page([completed])); // Complete reloads the page
     await btn.trigger('click');
     await flushPromises();
     expect(document.activeElement).toBe(w.get('tbody [data-status]').element);
@@ -264,11 +328,65 @@ describe('OrderDashboard', () => {
     await complete.trigger('click');
     await flushPromises();
 
-    fetch.mockResolvedValueOnce(json(200, order({ status: 'COMPLETED', version: 2, allowedTransitions: [] })));
+    const completed = order({ status: 'COMPLETED', version: 2, allowedTransitions: [], priority: null, delivery: null });
+    fetch.mockResolvedValueOnce(json(200, completed));
+    fetch.mockResolvedValueOnce(page([completed])); // Complete reloads the page
     await card.findAll('dialog button').find((b) => b.text() === 'Complete order').trigger('click');
     await flushPromises();
     expect(card.find('[data-order-actions]').exists()).toBe(false);
     expect(document.activeElement).toBe(card.get('[data-status]').element);
+  });
+
+  it('shows priority, the at-risk indicator and the reasons in both the table and the card layout', async () => {
+    const w = await mountDashboard([
+      order({ delivery: { projectedFinishDate: '2026-12-22', atRisk: true, daysLate: 2 } }),
+    ]);
+    for (const layout of ['.orders-table', '.orders-cards']) {
+      const el = w.get(`${layout} [data-order]`);
+      expect(el.get('[data-priority]').text()).toContain('Medium');
+      expect(el.get('[data-at-risk]').text()).toContain('2 days late');
+      expect(el.find('button.reasons-toggle').exists()).toBe(true);
+    }
+    // Two instances of the same order must not share the reasons list id.
+    const ids = w.findAll('button.reasons-toggle').map((b) => b.attributes('aria-controls'));
+    expect(new Set(ids).size).toBe(2);
+  });
+
+  it('after a Complete reload drops the order from the page, focuses the order that took its place', async () => {
+    const first = order({ id: 1, status: 'IN_PROGRESS', allowedTransitions: ['PENDING', 'COMPLETED'] });
+    const second = order({ id: 2, orderNo: 'PO-20261210-0002', status: 'IN_PROGRESS', allowedTransitions: ['PENDING', 'COMPLETED'] });
+    const w = await mountDashboard([first, second]);
+    const row = w.get('tbody [data-order]');
+    const complete = row.findAll('button.status-button').find((b) => b.text() === 'Complete');
+    complete.element.focus();
+    await complete.trigger('click');
+    await flushPromises();
+
+    fetch.mockResolvedValueOnce(json(200, { ...first, status: 'COMPLETED', version: 2, allowedTransitions: [], priority: null, delivery: null }));
+    fetch.mockResolvedValueOnce(page([second])); // e.g. under the In progress filter
+    await row.findAll('dialog button').find((b) => b.text() === 'Complete order').trigger('click');
+    await flushPromises();
+
+    const rows = w.findAll('tbody [data-order]');
+    expect(rows).toHaveLength(1);
+    expect(document.activeElement).toBe(rows[0].get('[data-order-actions] button').element);
+    expect(document.activeElement.getAttribute('aria-label')).toBe('Pause, order PO-20261210-0002');
+  });
+
+  it('focuses the empty-state message when a Complete reload leaves the page empty', async () => {
+    const only = order({ status: 'IN_PROGRESS', allowedTransitions: ['PENDING', 'COMPLETED'] });
+    const w = await mountDashboard([only]);
+    const card = w.get('.orders-cards [data-order]');
+    const complete = card.findAll('button.status-button').find((b) => b.text() === 'Complete');
+    complete.element.focus();
+    await complete.trigger('click');
+    await flushPromises();
+
+    fetch.mockResolvedValueOnce(json(200, { ...only, status: 'COMPLETED', version: 2, allowedTransitions: [], priority: null, delivery: null }));
+    fetch.mockResolvedValueOnce(page([]));
+    await card.findAll('dialog button').find((b) => b.text() === 'Complete order').trigger('click');
+    await flushPromises();
+    expect(document.activeElement).toBe(w.get('.orders-cards [data-empty]').element);
   });
 
   it('reloads page 1 with the chosen status filter', async () => {

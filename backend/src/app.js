@@ -3,11 +3,13 @@ import { errorHandler, notFoundHandler } from './http/error-handler.js';
 import { systemClock } from './lib/clock.js';
 import { createOrderRouter } from './orders/order.router.js';
 import { createOrderService } from './orders/order.service.js';
+import { createRuleBasedScorer } from './orders/scorer.js';
 
-export function createApp({ db, clock = systemClock }) {
+/** `clock` and `scorer` are injectable for tests, and `scorer` is the swap point for a real model. */
+export function createApp({ db, clock = systemClock, scorer = createRuleBasedScorer() }) {
   const app = express();
   app.use(express.json());
-  app.use('/api/orders', createOrderRouter(createOrderService({ db, clock })));
+  app.use('/api/orders', createOrderRouter(createOrderService({ db, clock, scorer })));
   app.use(notFoundHandler);
   app.use(errorHandler);
   return app;

@@ -58,6 +58,9 @@ export const useOrdersStore = defineStore('orders', () => {
       const updated = await api.updateOrderStatus(id, { status: target, version: order.version });
       const index = orders.value.findIndex((o) => o.id === id);
       if (index !== -1) orders.value[index] = updated;
+      // Completing an order removes it from the delivery queue, which moves up the projected finish
+      // date of every order behind it. Start and Pause keep it in the queue, so they change nothing else.
+      if (target === 'COMPLETED') await fetchOrders().catch(() => {}); // a failed reload surfaces through loadError
       return updated;
     } catch (err) {
       // If a reload replaced the list meanwhile, `order` is detached and this write is harmless.

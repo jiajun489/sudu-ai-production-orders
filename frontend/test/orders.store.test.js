@@ -122,6 +122,34 @@ describe('updateStatus', () => {
     expect(store.orders[0].status).toBe('COMPLETED');
   });
 
+  it('reloads the current page after a successful Complete, since the queue behind it moves up', async () => {
+    const store = await loaded([order({ status: 'IN_PROGRESS', version: 2, allowedTransitions: ['PENDING', 'COMPLETED'] })]);
+    const completed = order({ status: 'COMPLETED', version: 3, allowedTransitions: [], priority: null, delivery: null });
+    const behind = order({ id: 2, delivery: { projectedFinishDate: '2026-12-10', atRisk: false, daysLate: 0 } });
+    fetch.mockResolvedValueOnce(json(200, completed));
+    fetch.mockResolvedValueOnce(json(200, { data: [completed, behind], meta: { page: 1, limit: 20, total: 2 } }));
+
+    await store.updateStatus(1, 'COMPLETED');
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch.mock.calls[2][0]).toBe('/api/orders?page=1&limit=20');
+    expect(store.orders.map((o) => o.id)).toEqual([1, 2]);
+  });
+
+  it.each(['IN_PROGRESS', 'PENDING'])('does not reload after a move to %s: the queue is unchanged', async (target) => {
+    const from = target === 'IN_PROGRESS' ? 'PENDING' : 'IN_PROGRESS';
+    const store = await loaded([order({ status: from, allowedTransitions: [target] })]);
+    fetch.mockResolvedValueOnce(json(200, order({ status: target, version: 2 })));
+    await store.updateStatus(1, target);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not reload after a failed Complete', async () => {
+    const store = await loaded([order({ status: 'IN_PROGRESS', allowedTransitions: ['PENDING', 'COMPLETED'] })]);
+    fetch.mockResolvedValueOnce(json(409, { error: { code: 'INVALID_TRANSITION', message: 'no' } }));
+    await expect(store.updateStatus(1, 'COMPLETED')).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('ignores a second request for an order that is already saving', async () => {
     const store = await loaded();
     const reply = deferred();
