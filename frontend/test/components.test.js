@@ -1,0 +1,281 @@
+import { flushPromises, mount } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import OrderDashboard from '../src/components/OrderDashboard.vue';
+import OrderForm from '../src/components/OrderForm.vue';
+import StatusButton from '../src/components/StatusButton.vue';
+import { businessToday } from '../src/orders/status.js';
+import { deferred, json, order, stubFetch } from './helpers.js';
+
+let fetch;
+let pinia;
+beforeEach(() => {
+  pinia = createPinia();
+  setActivePinia(pinia);
+  fetch = stubFetch();
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  document.body.innerHTML = '';
+});
+
+const page = (orders) => json(200, { data: orders, meta: { page: 1, limit: 20, total: orders.length } });
+
+describe('StatusButton', () => {
+  const mountButtons = (overrides = {}, props = {}) =>
+    mount(StatusButton, { props: { order: order(overrides), ...props }, attachTo: document.body });
+  const buttonTexts = (w) => w.findAll('button.status-button').map((b) => b.text());
+
+  it('renders exactly the order\'s allowedTransitions, whatever its status', () => {
+    expect(buttonTexts(mountButtons({ status: 'PENDING', allowedTransitions: ['IN_PROGRESS'] }))).toEqual(['Start']);
+    expect(buttonTexts(mountButtons({ status: 'IN_PROGRESS', allowedTransitions: ['PENDING', 'COMPLETED'] }))).toEqual([
+      'Pause',
+      'Complete',
+    ]);
+    expect(buttonTexts(mountButtons({ status: 'COMPLETED', allowedTransitions: [] }))).toEqual([]);
+    // The server, not the client, decides: an unusual list is rendered as given.
+    expect(buttonTexts(mountButtons({ status: 'PENDING', allowedTransitions: ['COMPLETED'] }))).toEqual(['Complete']);
+  });
+
+  it('starts each aria-label with the visible text and names the order', () => {
+    const w = mountButtons({ orderNo: 'PO-20261210-0001', allowedTransitions: ['PENDING', 'COMPLETED'] });
+    const labels = w.findAll('button.status-button').map((b) => b.attributes('aria-label'));
+    expect(labels).toEqual(['Pause, order PO-20261210-0001', 'Complete, order PO-20261210-0001']);
+  });
+
+  it('emits Start and Pause immediately, without a dialog', async () => {
+    const w = mountButtons({ allowedTransitions: ['IN_PROGRESS'] });
+    await w.get('button.status-button').trigger('click');
+    expect(w.emitted('select')[0][0]).toBe('IN_PROGRESS');
+    expect(w.find('dialog').exists()).toBe(false);
+  });
+
+  describe('Complete', () => {
+    const inProgress = () => mountButtons({ status: 'IN_PROGRESS', allowedTransitions: ['PENDING', 'COMPLETED'] });
+    const openDialog = async (w) => {
+      const trigger = w.findAll('button.status-button')[1];
+      trigger.element.focus();
+      await trigger.trigger('click');
+      await flushPromises();
+      return trigger;
+    };
+
+    it('opens a labelled confirmation dialog with focus on Cancel, and emits nothing yet', async () => {
+      const w = inProgress();
+      const trigger = await openDialog(w);
+      const dialog = w.get('dialog');
+      expect(trigger.attributes('aria-haspopup')).toBe('dialog');
+      expect(dialog.attributes('open')).toBeDefined();
+      expect(w.get(`#${dialog.attributes('aria-labelledby')}`).text()).toBe('Complete order PO-20261210-0001?');
+      expect(w.find(`#${dialog.attributes('aria-describedby')}`).exists()).toBe(true);
+      expect(document.activeElement.textContent.trim()).toBe('Cancel');
+      expect(w.emitted('select')).toBeUndefined();
+    });
+
+    it('Cancel closes, returns focus to the trigger and emits nothing', async () => {
+      const w = inProgress();
+      const trigger = await openDialog(w);
+      await w.findAll('dialog button').find((b) => b.text() === 'Cancel').trigger('click');
+      expect(w.get('dialog').attributes('open')).toBeUndefined();
+      expect(document.activeElement).toBe(trigger.element);
+      expect(w.emitted('select')).toBeUndefined();
+    });
+
+    it('Confirm closes, returns focus to the trigger and emits COMPLETED with it', async () => {
+      const w = inProgress();
+      const trigger = await openDialog(w);
+      await w.findAll('dialog button').find((b) => b.text() === 'Complete order').trigger('click');
+      expect(document.activeElement).toBe(trigger.element);
+      expect(w.emitted('select')[0]).toEqual(['COMPLETED', trigger.element]);
+    });
+
+    it('traps Tab and Shift+Tab inside the dialog', async () => {
+      const w = inProgress();
+      await openDialog(w);
+      const [cancel, confirm] = w.findAll('dialog button');
+      confirm.element.focus();
+      await w.get('dialog').trigger('keydown', { key: 'Tab' });
+      expect(document.activeElement).toBe(cancel.element);
+      await w.get('dialog').trigger('keydown', { key: 'Tab', shiftKey: true });
+      expect(document.activeElement).toBe(confirm.element);
+    });
+
+    it('does nothing while the order is saving', async () => {
+      const w = mountButtons({ allowedTransitions: ['COMPLETED'] }, { pending: true });
+      await w.get('button.status-button').trigger('click');
+      expect(w.get('dialog').attributes('open')).toBeUndefined();
+      expect(w.emitted('select')).toBeUndefined();
+    });
+  });
+});
+
+describe('OrderForm', () => {
+  const mountForm = () => mount(OrderForm, { global: { plugins: [pinia] }, attachTo: document.body });
+
+  it('labels every input', () => {
+    const w = mountForm();
+    for (const input of w.findAll('input')) {
+      expect(w.find(`label[for="${input.attributes('id')}"]`).exists()).toBe(true);
+    }
+  });
+
+  it('marks invalid fields and links each error message via aria-describedby', async () => {
+    const w = mountForm();
+    await w.get('#quantity').setValue('1.5');
+    await w.get('form').trigger('submit');
+    await flushPromises();
+
+    for (const id of ['productName', 'quantity', 'dueDate']) {
+      const input = w.get(`#${id}`);
+      expect(input.attributes('aria-invalid')).toBe('true');
+      const ids = input.attributes('aria-describedby').split(' ');
+      expect(ids).toContain(`${id}-error`);
+      expect(w.get(`#${id}-error`).text()).not.toBe('');
+    }
+    expect(w.get('#dueDate').attributes('aria-describedby')).toBe('dueDate-hint dueDate-error');
+    expect(document.activeElement.id).toBe('productName');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(w.emitted('notify')[0][0]).toMatchObject({ type: 'error' });
+  });
+
+  it('clears a field\'s error as soon as that field is edited, and only that one', async () => {
+    const w = mountForm();
+    await w.get('form').trigger('submit');
+    await flushPromises();
+    await w.get('#quantity').setValue('3');
+    expect(w.get('#quantity').attributes('aria-invalid')).toBeUndefined();
+    expect(w.get('#quantity').attributes('aria-describedby')).toBeUndefined();
+    expect(w.find('#quantity-error').exists()).toBe(false);
+    expect(w.get('#productName').attributes('aria-invalid')).toBe('true');
+  });
+
+  it('disables submit while the request is in flight, then focuses the next entry', async () => {
+    const w = mountForm();
+    await w.get('#productName').setValue('Widget');
+    await w.get('#quantity').setValue('5');
+    await w.get('#dueDate').setValue(businessToday());
+    const reply = deferred();
+    fetch.mockReturnValueOnce(reply.promise);
+    fetch.mockResolvedValueOnce(page([order()]));
+
+    await w.get('form').trigger('submit');
+    const submit = w.get('button[type=submit]');
+    expect(submit.attributes('disabled')).toBeDefined();
+    expect(submit.text()).toBe('Creating…');
+    await w.get('form').trigger('submit'); // a second submit is ignored
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    reply.resolve(json(201, order()));
+    await flushPromises();
+    expect(submit.attributes('disabled')).toBeUndefined();
+    expect(document.activeElement.id).toBe('productName');
+  });
+
+  it('shows server validation errors on the matching field', async () => {
+    const w = mountForm();
+    await w.get('#productName').setValue('Widget');
+    await w.get('#quantity').setValue('5');
+    await w.get('#dueDate').setValue(businessToday());
+    fetch.mockResolvedValueOnce(
+      json(400, {
+        error: { code: 'VALIDATION_ERROR', message: 'Due date cannot be in the past', details: [{ path: 'dueDate', message: 'Must be on or after X' }] },
+      }),
+    );
+    await w.get('form').trigger('submit');
+    await flushPromises();
+
+    expect(w.get('#dueDate').attributes('aria-invalid')).toBe('true');
+    expect(w.get('#dueDate-error').text()).toContain('Must be on or after X');
+    expect(w.get('#productName').attributes('aria-invalid')).toBeUndefined();
+    expect(w.get('#productName').attributes('aria-describedby')).toBeUndefined();
+  });
+});
+
+describe('OrderDashboard', () => {
+  const mountDashboard = async (orders) => {
+    fetch.mockResolvedValueOnce(page(orders));
+    const w = mount(OrderDashboard, { global: { plugins: [pinia] }, attachTo: document.body });
+    await flushPromises();
+    return w;
+  };
+
+  it('renders a captioned table with column headers', async () => {
+    const w = await mountDashboard([order()]);
+    expect(w.get('table caption').text()).toContain('Production orders');
+    const headers = w.findAll('thead th');
+    expect(headers).toHaveLength(6);
+    for (const th of headers) expect(th.attributes('scope')).toBe('col');
+  });
+
+  it('shows dueDate exactly as the API sent it', async () => {
+    const w = await mountDashboard([order({ dueDate: '2026-12-31' })]);
+    const time = w.get('tbody time');
+    expect(time.text()).toBe('2026-12-31');
+    expect(time.attributes('datetime')).toBe('2026-12-31');
+  });
+
+  it('shows status as text with a decorative icon, not color alone', async () => {
+    const w = await mountDashboard([order({ status: 'COMPLETED', allowedTransitions: [] })]);
+    const status = w.get('tbody [data-status]');
+    expect(status.text()).toContain('Completed');
+    expect(status.get('.status-icon').attributes('aria-hidden')).toBe('true');
+  });
+
+  it('has an empty polite live region on load, then announces outcomes', async () => {
+    const w = await mountDashboard([order()]);
+    const region = w.get('[aria-live="polite"]');
+    expect(region.text()).toBe('');
+
+    fetch.mockResolvedValueOnce(json(200, order({ status: 'IN_PROGRESS', version: 2, allowedTransitions: ['PENDING', 'COMPLETED'] })));
+    await w.get('tbody button').trigger('click');
+    await flushPromises();
+    expect(region.text()).toContain('Order PO-20261210-0001 moved to In progress.');
+  });
+
+  it('shows the optimistic status, then rolls back and announces the error', async () => {
+    const w = await mountDashboard([order()]);
+    const reply = deferred();
+    fetch.mockReturnValueOnce(reply.promise);
+    await w.get('tbody button').trigger('click');
+    expect(w.get('tbody [data-status]').text()).toContain('In progress');
+    expect(w.get('tbody [data-status]').text()).toContain('(saving…)');
+
+    reply.resolve(json(409, { error: { code: 'INVALID_TRANSITION', message: 'Cannot change status from PENDING to IN_PROGRESS' } }));
+    await flushPromises();
+    expect(w.get('tbody [data-status]').text()).toContain('Pending');
+    expect(w.get('[aria-live="polite"]').text()).toMatch(/Error:.*PO-20261210-0001 was not updated/);
+  });
+
+  it('keeps focus on the same order after its button is replaced', async () => {
+    const w = await mountDashboard([order()]);
+    const btn = w.get('tbody button');
+    btn.element.focus();
+    fetch.mockResolvedValueOnce(json(200, order({ status: 'COMPLETED', version: 2, allowedTransitions: [] })));
+    await btn.trigger('click');
+    await flushPromises();
+    expect(document.activeElement).toBe(w.get('tbody [data-status]').element);
+  });
+
+  it('keeps focus on the order in the card layout after confirming Complete', async () => {
+    const w = await mountDashboard([order({ status: 'IN_PROGRESS', allowedTransitions: ['PENDING', 'COMPLETED'] })]);
+    const card = w.get('.orders-cards [data-order]');
+    const complete = card.findAll('button.status-button').find((b) => b.text() === 'Complete');
+    complete.element.focus();
+    await complete.trigger('click');
+    await flushPromises();
+
+    fetch.mockResolvedValueOnce(json(200, order({ status: 'COMPLETED', version: 2, allowedTransitions: [] })));
+    await card.findAll('dialog button').find((b) => b.text() === 'Complete order').trigger('click');
+    await flushPromises();
+    expect(card.find('[data-order-actions]').exists()).toBe(false);
+    expect(document.activeElement).toBe(card.get('[data-status]').element);
+  });
+
+  it('reloads page 1 with the chosen status filter', async () => {
+    const w = await mountDashboard([order()]);
+    fetch.mockResolvedValueOnce(page([]));
+    await w.get('#status-filter').setValue('COMPLETED');
+    await flushPromises();
+    expect(fetch.mock.calls.at(-1)[0]).toBe('/api/orders?page=1&limit=20&status=COMPLETED');
+  });
+});

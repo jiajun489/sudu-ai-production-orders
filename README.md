@@ -1,6 +1,7 @@
-# Production orders API
+# Production orders
 
-Express 5 + Knex service for production orders, in [`backend/`](backend/). It runs on SQLite or PostgreSQL. The test suite runs against both, locally and in CI.
+- [`backend/`](backend/): Express 5 + Knex API. It runs on SQLite or PostgreSQL. The test suite runs against both, locally and in CI.
+- [`frontend/`](frontend/): Vue 3 + Pinia dashboard for creating orders and changing their status.
 
 ## Requirements
 
@@ -45,3 +46,14 @@ DB_CLIENT=pg DATABASE_URL=postgres://orders:orders@localhost:54329/orders npm te
 ```
 
 To check what is listening on a port: `lsof -nP -iTCP:5433 -sTCP:LISTEN`.
+
+## Frontend
+
+```sh
+cd backend && npm run migrate && npm start     # API on :3000
+cd frontend && npm ci && npm run dev           # UI on :5173
+```
+
+The API sends no CORS headers, so the Vite dev server proxies `/api` to it. To proxy to a different API port, set `API_URL`, e.g. `API_URL=http://localhost:4000 npm run dev`. A production deployment needs the same thing: serve `frontend/dist` and `/api` from one origin, e.g. behind a reverse proxy.
+
+`npm test` (Vitest + jsdom) covers the store's optimistic updates and rollback, and the accessibility contract: labels, `aria-invalid`/`aria-describedby`, the live region, and focus after a status change.
