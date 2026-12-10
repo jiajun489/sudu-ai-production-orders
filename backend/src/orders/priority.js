@@ -5,7 +5,7 @@ export const RULES = Object.freeze({
   weights: Object.freeze({ urgency: 0.6, volume: 0.4 }),
   urgencyHorizonDays: 30, // due this many days out or later: urgency 0
   volumeCeiling: 1_000_000, // quantity scored as volume 1 (also the API's maximum quantity)
-  largeQuantity: 1_000, // quantities from here up are named in the reasons
+  largeQuantity: 1_000, // reasons call quantities from here up "Large", and lower ones "low volume"
   levels: Object.freeze({ HIGH: 70, MEDIUM: 40 }), // minimum score for each level; below MEDIUM is LOW
   // Level floors that override the score. At-risk stops at MEDIUM: with a long backlog many orders
   // are at risk at once, and HIGH would stop meaning anything.
@@ -53,8 +53,8 @@ export function scorePriority({ quantity, dueDate, status }, today, rules = RULE
   priority = daysLeft < 0
     ? withMinimumLevel(priority, rules.minimumLevel.overdue, dueReason(daysLeft))
     : { ...priority, reasons: [dueReason(daysLeft)] };
-  if (quantity >= rules.largeQuantity) {
-    priority.reasons.push(`Large quantity (${quantity.toLocaleString('en-US')})`);
-  }
+  // Always explain the volume part (40% of the score), small orders included.
+  const units = quantity.toLocaleString('en-US');
+  priority.reasons.push(quantity >= rules.largeQuantity ? `Large quantity (${units})` : `Quantity ${units} (low volume)`);
   return priority;
 }

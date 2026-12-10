@@ -20,7 +20,7 @@ const expectedOrder = {
   updatedAt: '2026-12-10T02:00:00.000Z',
   allowedTransitions: ['IN_PROGRESS'],
   // Due in 10 days, 10 units: 60 − 20 + (20/3)·log10(10) = 46.7. One day of capacity finishes today.
-  priority: { score: 47, level: 'MEDIUM', reasons: ['Due in 10 days'] },
+  priority: { score: 47, level: 'MEDIUM', reasons: ['Due in 10 days', 'Quantity 10 (low volume)'] },
   delivery: { projectedFinishDate: '2026-12-10', atRisk: false, daysLate: 0 },
 };
 
@@ -130,7 +130,7 @@ describe(`orders API [${DB_CLIENT}]`, () => {
     const pushedPriority = {
       score: 68, // 60 − 4 + (20/3)·log10(60) = 67.9; MEDIUM already, so at-risk raises nothing
       level: 'MEDIUM',
-      reasons: ['Due in 2 days', 'Projected 1 day late'],
+      reasons: ['Due in 2 days', 'Quantity 60 (low volume)', 'Projected 1 day late'],
     };
     const pushedDelivery = { projectedFinishDate: '2026-12-13', atRisk: true, daysLate: 1 };
 
@@ -158,7 +158,7 @@ describe(`orders API [${DB_CLIENT}]`, () => {
       const { pushed } = await seedQueue();
       const at1000 = (await api.get('/api/orders').expect(200)).body.data.find((o) => o.id === pushed.id);
       expect(at1000.delivery).toEqual({ projectedFinishDate: '2026-12-10', atRisk: false, daysLate: 0 });
-      expect(at1000.priority.reasons).toEqual(['Due in 2 days']);
+      expect(at1000.priority.reasons).toEqual(['Due in 2 days', 'Quantity 60 (low volume)']);
     });
 
     it('returns null priority and delivery from PATCH to COMPLETED, and the queue behind it moves up', async () => {
@@ -178,7 +178,7 @@ describe(`orders API [${DB_CLIENT}]`, () => {
       const order = await createOrder({ ...input, dueDate: '2026-12-11' });
       const later = request(createApp({ db, clock: { now: () => new Date('2026-12-13T02:00:00.000Z') } }));
       const [read] = (await later.get('/api/orders').expect(200)).body.data;
-      expect(read.priority).toEqual({ score: 67, level: 'HIGH', reasons: ['Overdue by 2 days: raised to HIGH', 'Projected 2 days late'] });
+      expect(read.priority).toEqual({ score: 67, level: 'HIGH', reasons: ['Overdue by 2 days: raised to HIGH', 'Quantity 10 (low volume)', 'Projected 2 days late'] });
       expect(read.delivery).toEqual({ projectedFinishDate: '2026-12-13', atRisk: true, daysLate: 2 });
       expect({ ...read, priority: order.priority, delivery: order.delivery }).toEqual(order);
     });

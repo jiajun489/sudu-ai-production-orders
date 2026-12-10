@@ -65,7 +65,7 @@ The API sends no CORS headers, so the Vite dev server proxies `/api` to it. To p
 Every order in the API response carries two computed fields; both are `null` for COMPLETED orders:
 
 ```json
-"priority": { "score": 68, "level": "MEDIUM", "reasons": ["Due in 2 days", "Projected 1 day late"] },
+"priority": { "score": 68, "level": "MEDIUM", "reasons": ["Due in 2 days", "Quantity 60 (low volume)", "Projected 1 day late"] },
 "delivery": { "projectedFinishDate": "2026-12-13", "atRisk": true, "daysLate": 1 }
 ```
 
@@ -84,6 +84,7 @@ level   = HIGH if score ≥ 70, MEDIUM if score ≥ 40, otherwise LOW
   - An overdue order is always **HIGH**. Without this rule, an overdue 10-unit order would score 67 and show as MEDIUM. Instead it shows as HIGH with the reason "Overdue by 1 day: raised to HIGH".
   - An order projected to finish late (see below) is at least **MEDIUM**, not HIGH. With a long backlog, many orders become at risk at once, and HIGH would stop meaning anything.
 - **Dates.** Day differences are computed on `YYYY-MM-DD` strings against today's business date in Asia/Kuala_Lumpur, so the result doesn't depend on the server's time zone.
+- **Reasons.** Every open order gets a due-date reason and a quantity reason: "Large quantity (5,000)" from 1,000 units up, "Quantity 100 (low volume)" below that. Both parts of the score are always explained.
 - **Configuration.** All weights and thresholds live in one config object, `RULES`, in [`backend/src/orders/priority.js`](backend/src/orders/priority.js).
 
 ### Delivery risk
@@ -92,6 +93,7 @@ The delivery projection estimates when each open order will finish at a fixed pr
 
 - **Capacity:** `DAILY_CAPACITY` units per day (environment variable, default 1000). An invalid value stops the server at startup.
 - **Queue:** open orders (PENDING and IN_PROGRESS) are produced in list order: due date, then id.
+- **Display:** the dashboard shows the projected finish date for every open order, with a prominent "At risk" indicator above it when the order will be late.
 - **Projection:** the total quantity of all open orders up to and including this one, divided by capacity and rounded up, is the number of production days. Today counts as production day 1. If the projected finish date is after the due date, the order is `atRisk` and `daysLate` gives the gap.
 - **Status filter and pagination don't affect it.** The running total always covers every open order, including those on other pages or hidden by the status filter.
 

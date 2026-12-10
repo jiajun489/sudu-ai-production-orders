@@ -11,7 +11,7 @@ export const order = (overrides = {}) => ({
   createdAt: '2026-12-10T00:00:00.000Z',
   updatedAt: '2026-12-10T00:00:00.000Z',
   allowedTransitions: ['IN_PROGRESS'],
-  priority: { score: 47, level: 'MEDIUM', reasons: ['Due in 10 days'] },
+  priority: { score: 47, level: 'MEDIUM', reasons: ['Due in 10 days', 'Quantity 10 (low volume)'] },
   delivery: { projectedFinishDate: '2026-12-10', atRisk: false, daysLate: 0 },
   ...overrides,
 });

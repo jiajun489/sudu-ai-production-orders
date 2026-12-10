@@ -130,15 +130,21 @@ describe('PriorityCell', () => {
     expect(badge.get('.visually-hidden').text()).toBe(', score'); // read as "High, score 82"
   });
 
-  it('shows the at-risk indicator with the projected finish date and days late, in text', () => {
-    const risk = mountCell(atRisk).get('[data-at-risk]');
-    expect(risk.text()).toMatch(/At risk:\s*projected to finish\s*2027-01-08,\s*4 days late/);
-    expect(risk.get('time').attributes('datetime')).toBe('2027-01-08');
+  it('shows the at-risk indicator with the days late, above the projected finish date', () => {
+    const w = mountCell(atRisk);
+    const risk = w.get('[data-at-risk]');
+    expect(risk.text()).toMatch(/At risk:\s*4 days late/);
     expect(risk.get('[aria-hidden="true"]').text()).toBe('⚠');
+    const finish = w.get('[data-finish]');
+    expect(finish.text()).toMatch(/Projected finish\s*2027-01-08/);
+    expect(finish.get('time').attributes('datetime')).toBe('2027-01-08');
+    expect(risk.element.compareDocumentPosition(finish.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('shows no at-risk indicator for an order that is on time', () => {
-    expect(mountCell().find('[data-at-risk]').exists()).toBe(false);
+  it('shows the projected finish date for an on-time order too, without the at-risk indicator', () => {
+    const w = mountCell(); // fixture: on time, finishing 2026-12-10
+    expect(w.find('[data-at-risk]').exists()).toBe(false);
+    expect(w.get('[data-finish]').text()).toMatch(/Projected finish\s*2026-12-10/);
   });
 
   it('reveals the reasons with a disclosure button that names its order and the list it controls', async () => {
@@ -166,6 +172,7 @@ describe('PriorityCell', () => {
     const w = mountCell({ status: 'COMPLETED', allowedTransitions: [], priority: null, delivery: null });
     expect(w.find('[data-priority]').exists()).toBe(false);
     expect(w.find('button').exists()).toBe(false);
+    expect(w.find('[data-finish]').exists()).toBe(false);
     expect(w.get('[data-priority-none] .visually-hidden').text()).toBe('None (completed)');
   });
 });
@@ -345,6 +352,7 @@ describe('OrderDashboard', () => {
       const el = w.get(`${layout} [data-order]`);
       expect(el.get('[data-priority]').text()).toContain('Medium');
       expect(el.get('[data-at-risk]').text()).toContain('2 days late');
+      expect(el.get('[data-finish]').text()).toContain('2026-12-22');
       expect(el.find('button.reasons-toggle').exists()).toBe(true);
     }
     // Two instances of the same order must not share the reasons list id.

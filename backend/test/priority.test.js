@@ -25,26 +25,26 @@ describe('scorePriority', () => {
   // Expected scores are hand-checked against 60 − 2·days + (20/3)·log10(quantity), clamped.
   it.each([
     // urgency boundaries
-    ['due today, 1 unit', open(1, 0), 60, 'MEDIUM', ['Due today']],
-    ['due tomorrow', open(1, 1), 58, 'MEDIUM', ['Due tomorrow']],
-    ['due in exactly 30 days: urgency 0', open(1, 30), 0, 'LOW', ['Due in 30 days']],
-    ['due in 31 days: urgency stays 0', open(1, 31), 0, 'LOW', ['Due in 31 days']],
+    ['due today, 1 unit', open(1, 0), 60, 'MEDIUM', ['Due today', 'Quantity 1 (low volume)']],
+    ['due tomorrow', open(1, 1), 58, 'MEDIUM', ['Due tomorrow', 'Quantity 1 (low volume)']],
+    ['due in exactly 30 days: urgency 0', open(1, 30), 0, 'LOW', ['Due in 30 days', 'Quantity 1 (low volume)']],
+    ['due in 31 days: urgency stays 0', open(1, 31), 0, 'LOW', ['Due in 31 days', 'Quantity 1 (low volume)']],
     ['due in 15 days: urgency 0.5', open(1_000_000, 15), 70, 'HIGH', ['Due in 15 days', 'Large quantity (1,000,000)']],
     // volume boundaries
-    ['1 unit: volume 0', open(1, 30), 0, 'LOW', ['Due in 30 days']],
+    ['1 unit: volume 0', open(1, 30), 0, 'LOW', ['Due in 30 days', 'Quantity 1 (low volume)']],
     ['1,000,000 units: volume 1', open(1_000_000, 0), 100, 'HIGH', ['Due today', 'Large quantity (1,000,000)']],
-    ['999 units: not named as large', open(999, 30), 20, 'LOW', ['Due in 30 days']],
+    ['999 units: low volume', open(999, 30), 20, 'LOW', ['Due in 30 days', 'Quantity 999 (low volume)']],
     ['1,000 units: named as large', open(1_000, 30), 20, 'LOW', ['Due in 30 days', 'Large quantity (1,000)']],
     // level thresholds
-    ['score 70: HIGH', open(32, 0), 70, 'HIGH', ['Due today']],
-    ['score 69: MEDIUM', open(22, 0), 69, 'MEDIUM', ['Due today']],
+    ['score 70: HIGH', open(32, 0), 70, 'HIGH', ['Due today', 'Quantity 32 (low volume)']],
+    ['score 69: MEDIUM', open(22, 0), 69, 'MEDIUM', ['Due today', 'Quantity 22 (low volume)']],
     ['score 40: MEDIUM', open(1_000_000, 30), 40, 'MEDIUM', ['Due in 30 days', 'Large quantity (1,000,000)']],
     ['score 39: LOW', open(700_000, 30), 39, 'LOW', ['Due in 30 days', 'Large quantity (700,000)']],
     // overdue: urgency is capped at 1, and the level is raised to HIGH without changing the score
-    ['overdue 10-unit order: 67 raised to HIGH', open(10, -1), 67, 'HIGH', ['Overdue by 1 day: raised to HIGH']],
-    ['overdue 1-unit order: 60 raised to HIGH', open(1, -5), 60, 'HIGH', ['Overdue by 5 days: raised to HIGH']],
+    ['overdue 10-unit order: 67 raised to HIGH', open(10, -1), 67, 'HIGH', ['Overdue by 1 day: raised to HIGH', 'Quantity 10 (low volume)']],
+    ['overdue 1-unit order: 60 raised to HIGH', open(1, -5), 60, 'HIGH', ['Overdue by 5 days: raised to HIGH', 'Quantity 1 (low volume)']],
     ['overdue and already HIGH: no raise', open(1_000_000, -3), 100, 'HIGH', ['Overdue by 3 days', 'Large quantity (1,000,000)']],
-    ['IN_PROGRESS is scored like PENDING', open(10, 10, 'IN_PROGRESS'), 47, 'MEDIUM', ['Due in 10 days']],
+    ['IN_PROGRESS is scored like PENDING', open(10, 10, 'IN_PROGRESS'), 47, 'MEDIUM', ['Due in 10 days', 'Quantity 10 (low volume)']],
   ])('%s', (_, order, score, level, reasons) => {
     expect(scorePriority(order, TODAY)).toEqual({ score, level, reasons });
   });
@@ -93,14 +93,14 @@ describe('createRuleBasedScorer', () => {
     const order = open(10, 10);
     const { priority, delivery } = await scoreOne(order, 13_000); // 13 production days: finishes day 12, due day 10
     expect(delivery).toEqual({ projectedFinishDate: due(12), atRisk: true, daysLate: 2 });
-    expect(priority).toEqual({ ...scorePriority(order, TODAY), reasons: ['Due in 10 days', 'Projected 2 days late'] });
+    expect(priority).toEqual({ ...scorePriority(order, TODAY), reasons: ['Due in 10 days', 'Quantity 10 (low volume)', 'Projected 2 days late'] });
   });
 
   it('raises an at-risk LOW order to MEDIUM, and says so', async () => {
     const order = open(10, 25);
     expect(scorePriority(order, TODAY)).toMatchObject({ score: 17, level: 'LOW' }); // guards the fixture
     const { priority } = await scoreOne(order, 30_000); // 30 production days: finishes day 29, due day 25
-    expect(priority).toEqual({ score: 17, level: 'MEDIUM', reasons: ['Due in 25 days', 'Projected 4 days late: raised to MEDIUM'] });
+    expect(priority).toEqual({ score: 17, level: 'MEDIUM', reasons: ['Due in 25 days', 'Quantity 10 (low volume)', 'Projected 4 days late: raised to MEDIUM'] });
   });
 
   it('never raises an at-risk order above MEDIUM', async () => {
@@ -113,7 +113,7 @@ describe('createRuleBasedScorer', () => {
     expect(priority).toEqual({
       score: 67,
       level: 'HIGH',
-      reasons: ['Overdue by 1 day: raised to HIGH', 'Projected 1 day late'],
+      reasons: ['Overdue by 1 day: raised to HIGH', 'Quantity 10 (low volume)', 'Projected 1 day late'],
     });
   });
 

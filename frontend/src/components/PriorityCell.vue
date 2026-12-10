@@ -23,11 +23,11 @@ const reasonsId = useId();
 
     <p v-if="order.delivery?.atRisk" class="at-risk" data-at-risk>
       <span aria-hidden="true">⚠</span>
-      <span>
-        <strong>At risk:</strong> projected to finish
-        <time :datetime="order.delivery.projectedFinishDate">{{ order.delivery.projectedFinishDate }}</time>,
-        {{ plural(order.delivery.daysLate, 'day') }} late
-      </span>
+      <span><strong>At risk:</strong> {{ plural(order.delivery.daysLate, 'day') }} late</span>
+    </p>
+    <p v-if="order.delivery" class="finish" data-finish>
+      Projected finish
+      <time :datetime="order.delivery.projectedFinishDate">{{ order.delivery.projectedFinishDate }}</time>
     </p>
 
     <!-- Disclosure: a real button (Enter/Space for free), aria-expanded for state, and the list
@@ -89,6 +89,12 @@ const reasonsId = useId();
   color: var(--color-error);
   font-size: 0.875rem;
   text-align: left;
+}
+.finish {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 0.875rem;
+  white-space: nowrap;
 }
 .reasons-toggle {
   min-height: 2.75rem;
