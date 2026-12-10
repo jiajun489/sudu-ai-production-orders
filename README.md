@@ -60,6 +60,41 @@ The API sends no CORS headers, so the Vite dev server proxies `/api` to it. To p
 
 `npm test` (Vitest + jsdom) covers the store's optimistic updates and rollback, and the accessibility contract: labels, `aria-invalid`/`aria-describedby`, the live region, focus after a status change, and the priority badge, at-risk indicator and reasons disclosure.
 
+## End-to-end tests
+
+[`e2e/`](e2e/) drives the real API and the real UI in Chromium with Playwright. It lives at the repo root, not inside `frontend/`, because it tests both apps together, and keeps Playwright out of the frontend's dependencies and Vitest run.
+
+One-time setup (the second command downloads Playwright's Chromium, about 150 MB):
+
+```sh
+(cd backend && npm ci) && (cd frontend && npm ci)
+cd e2e && npm ci
+npx playwright install chromium
+```
+
+Run:
+
+```sh
+npm run test:e2e         # headless; HTML report in e2e/playwright-report/
+npm run test:e2e:ui      # Playwright's UI mode: watch, step through, inspect
+```
+
+Playwright starts its own servers, so nothing else needs to be running, and a normal `npm run dev` can keep running alongside:
+
+- **API:** port 3101, on a brand-new SQLite file (`e2e/.tmp/e2e.sqlite3`, deleted and migrated at every run), with `DAILY_CAPACITY=100` so delivery risk is easy to trigger.
+- **UI:** a Vite dev server on port 5174, proxying to that API.
+
+**A fixed "today".** Priority and delivery depend on the date, so the run pins it in two places:
+
+- **The API** gets `TEST_TODAY=2026-12-10`, which freezes its clock at 10:00 Asia/Kuala_Lumpur on that day. The server accepts `TEST_TODAY` only when `NODE_ENV=test` and refuses to start if it is set in any other mode.
+- **The browser** is pinned to the same instant with `page.clock`, so the form's "today or later" check agrees with the API.
+
+**Isolation.** Tests run one at a time, and each starts from an empty database, because the delivery queue spans every open order. States the UI can't create, such as an overdue order (the API rejects past due dates), are seeded through the real order service with an earlier clock. This keeps order numbers and the audit trail consistent.
+
+**Coverage:** creating an order and the form's validation; the status flow and its confirmation dialog; priority and the keyboard-operable reasons; delivery risk updating after a Complete; a version conflict between two browsers; layout and horizontal overflow at 1280, 1024, 1023, 700 and 400 px, plus an unbroken 200-character product name (full-page screenshots in `e2e/screenshots/`); keyboard-only focus handling; and axe accessibility checks, which fail on serious or critical violations.
+
+In CI, the `e2e` job uploads the HTML report, traces and screenshots as an artifact when it fails.
+
 ## AI Feature: Priority & Delivery Risk
 
 **This is a rule-based mock, not machine learning.** It is a fixed formula with hand-picked weights. It is built behind the same interface a real model would use, so a trained model can replace it later.

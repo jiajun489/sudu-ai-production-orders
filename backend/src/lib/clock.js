@@ -22,3 +22,23 @@ const dayNumber = (day) => {
 export const daysBetween = (from, to) => dayNumber(to) - dayNumber(from);
 
 export const addDays = (day, n) => new Date((dayNumber(day) + n) * DAY_MS).toISOString().slice(0, 10);
+
+/** A clock frozen at 10:00 Asia/Kuala_Lumpur (02:00 UTC) on business day `day`. */
+export const fixedDayClock = (day) => ({ now: () => new Date(`${day}T02:00:00.000Z`) });
+
+/**
+ * The real clock, unless TEST_TODAY pins the business date for end-to-end tests. TEST_TODAY is
+ * honoured only when NODE_ENV=test; set anywhere else it is an error, so a stray variable can
+ * never freeze a real deployment's calendar.
+ */
+export function clockFromEnv(env = process.env) {
+  const day = env.TEST_TODAY;
+  if (day === undefined || day === '') return systemClock;
+  if (env.NODE_ENV !== 'test') {
+    throw new Error(`TEST_TODAY is only allowed when NODE_ENV=test (NODE_ENV is "${env.NODE_ENV ?? ''}")`);
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || addDays(day, 0) !== day) {
+    throw new Error(`TEST_TODAY must be a real YYYY-MM-DD date, got "${day}"`);
+  }
+  return fixedDayClock(day);
+}
