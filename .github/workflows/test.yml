@@ -13,7 +13,7 @@ jobs:
         db: [sqlite, pg]
     env:
       DB_CLIENT: ${{ matrix.db }}
-      DATABASE_URL: postgres://orders:orders@localhost:5433/orders
+      DATABASE_URL: postgres://orders:orders@localhost:54329/orders
     steps:
       - uses: actions/checkout@v4
 

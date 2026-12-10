@@ -14,7 +14,7 @@ export function dbConfig(env = process.env) {
   if (client === 'pg') {
     return {
       client: 'pg',
-      connection: env.DATABASE_URL ?? 'postgres://orders:orders@localhost:5433/orders',
+      connection: env.DATABASE_URL ?? 'postgres://orders:orders@localhost:54329/orders',
       migrations,
     };
   }

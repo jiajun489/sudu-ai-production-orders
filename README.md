@@ -34,18 +34,18 @@ The tests delete every row in the target database before each test, so never poi
 
 ## PostgreSQL port
 
-`docker-compose.yml` publishes the container on host port **5433**, not 5432. A natively installed PostgreSQL (Homebrew, Postgres.app) usually listens on `localhost:5432`. Docker can usually still bind the same port, so nothing fails at startup; the native server then silently answers connections to `localhost` instead of the container, and the tests fail with `role "orders" does not exist`.
+`docker-compose.yml` publishes the container on host port **54329**. The usual ports are often taken by a natively installed PostgreSQL: Homebrew and Postgres.app use 5432, and tools like DBngin often use 5433. Docker can usually still bind the same port, so nothing fails at startup; the native server then silently answers connections to `localhost` instead of the container, and the tests fail with `role "orders" does not exist`.
 
-The default `DATABASE_URL`, `postgres://orders:orders@localhost:5433/orders`, matches this port.
+The default `DATABASE_URL`, `postgres://orders:orders@localhost:54329/orders`, matches this port.
 
-If 5433 is also taken on your machine, pick another port and pass it to both:
+If 54329 is also taken on your machine, pick another port and pass it to both:
 
 ```sh
-PG_PORT=54329 docker compose up -d --wait
-DB_CLIENT=pg DATABASE_URL=postgres://orders:orders@localhost:54329/orders npm test
+PG_PORT=54330 docker compose up -d --wait
+DB_CLIENT=pg DATABASE_URL=postgres://orders:orders@localhost:54330/orders npm test
 ```
 
-To check what is listening on a port: `lsof -nP -iTCP:5433 -sTCP:LISTEN`.
+To check what is listening on a port: `lsof -nP -iTCP:54329 -sTCP:LISTEN`.
 
 ## Frontend
 
