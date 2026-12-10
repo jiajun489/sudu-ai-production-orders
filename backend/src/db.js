@@ -12,6 +12,11 @@ export function dbConfig(env = process.env) {
   const client = env.DB_CLIENT ?? 'sqlite';
 
   if (client === 'pg') {
+    // The local docker-compose default is only a convenience for tests and development. Anywhere
+    // else a missing DATABASE_URL is a misconfiguration: fail at startup, don't connect to localhost.
+    if (!env.DATABASE_URL && !['test', 'development'].includes(env.NODE_ENV)) {
+      throw new Error(`DATABASE_URL is required when DB_CLIENT=pg (NODE_ENV is "${env.NODE_ENV ?? ''}")`);
+    }
     return {
       client: 'pg',
       connection: env.DATABASE_URL ?? 'postgres://orders:orders@localhost:54329/orders',

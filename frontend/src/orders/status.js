@@ -40,3 +40,17 @@ const KL_DATE = new Intl.DateTimeFormat('en-CA', {
  * compared and shown as 'YYYY-MM-DD' strings.
  */
 export const businessToday = (now = new Date()) => KL_DATE.format(now);
+
+/** Mirrors the API's limit: due dates at most this many years after today. */
+export const MAX_DUE_YEARS = 5;
+
+/**
+ * 'YYYY-MM-DD' `n` years later; 29 February becomes 28 February in a non-leap year. Pure calendar
+ * arithmetic on the parts (Date.UTC), so no time zone is involved.
+ */
+export function addYears(day, n) {
+  const [y, m, d] = day.split('-').map(Number);
+  const target = new Date(Date.UTC(y + n, m - 1, d));
+  if (target.getUTCMonth() !== m - 1) target.setUTCDate(0);
+  return target.toISOString().slice(0, 10);
+}

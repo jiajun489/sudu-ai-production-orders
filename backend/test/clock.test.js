@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { businessDate, clockFromEnv, systemClock } from '../src/lib/clock.js';
+import { addYears, businessDate, clockFromEnv, systemClock } from '../src/lib/clock.js';
+
+describe('addYears', () => {
+  it.each([
+    ['2026-12-10', 5, '2031-12-10'],
+    ['2028-02-29', 5, '2033-02-28'], // no 29 February in 2033
+    ['2028-02-29', 4, '2032-02-29'],
+    ['2026-12-31', 5, '2031-12-31'],
+  ])('addYears(%s, %i) = %s', (day, n, expected) => {
+    expect(addYears(day, n)).toBe(expected);
+  });
+});
 
 describe('clockFromEnv', () => {
   it.each([{}, { TEST_TODAY: '' }, { NODE_ENV: 'production' }])('uses the real clock for %j', (env) => {

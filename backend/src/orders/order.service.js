@@ -1,5 +1,5 @@
 import { InvalidTransitionError, NotFoundError, ValidationError, VersionConflictError, zodIssues } from '../errors.js';
-import { businessDate, systemClock } from '../lib/clock.js';
+import { addYears, businessDate, systemClock } from '../lib/clock.js';
 import { createOrderRepository } from './order.repository.js';
 import { createOrderBody } from './order.schemas.js';
 import { createRuleBasedScorer } from './scorer.js';
@@ -12,6 +12,9 @@ const versionConflict = (current) =>
     currentVersion: current.version,
     currentStatus: current.status,
   });
+
+/** The furthest due date accepted, in years after today (Asia/Kuala_Lumpur). */
+export const MAX_DUE_YEARS = 5;
 
 const formatOrderNo = (day, seq) => `PO-${day.replaceAll('-', '')}-${String(seq).padStart(4, '0')}`;
 
@@ -58,6 +61,12 @@ export function createOrderService({ db, clock = systemClock, scorer = createRul
       if (dueDate < today) {
         throw new ValidationError('Due date cannot be in the past', [
           { path: 'dueDate', message: `Must be on or after ${today} (Asia/Kuala_Lumpur)` },
+        ]);
+      }
+      const latest = addYears(today, MAX_DUE_YEARS);
+      if (dueDate > latest) {
+        throw new ValidationError(`Due date cannot be more than ${MAX_DUE_YEARS} years ahead`, [
+          { path: 'dueDate', message: `Must be on or before ${latest} (Asia/Kuala_Lumpur)` },
         ]);
       }
       const timestamp = now.toISOString();

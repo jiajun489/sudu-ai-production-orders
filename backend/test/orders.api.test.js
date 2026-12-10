@@ -70,6 +70,11 @@ describe(`orders API [${DB_CLIENT}]`, () => {
     });
   });
 
+  it('does not advertise the framework (no X-Powered-By header)', async () => {
+    const res = await api.get('/api/orders').expect(200);
+    expect(res.headers['x-powered-by']).toBeUndefined();
+  });
+
   describe('GET /api/orders', () => {
     it('200 with an empty page when there are no orders', async () => {
       const res = await api.get('/api/orders').expect(200);
@@ -96,6 +101,7 @@ describe(`orders API [${DB_CLIENT}]`, () => {
       ['limit=0', 'limit'],
       ['limit=101', 'limit'],
       ['limit=2.5', 'limit'],
+      ['page=10001', 'page'], // MAX_PAGE
       ['sort=priority', ''], // unknown parameter: reported on the object itself
     ])('400 VALIDATION_ERROR for ?%s', async (query, path) => {
       await expectJsonError(await api.get(`/api/orders?${query}`), 400, validationError(path));
@@ -194,11 +200,33 @@ describe(`orders API [${DB_CLIENT}]`, () => {
       ['an impossible due date', { ...input, dueDate: '2026-02-30' }, ['dueDate']],
       ['a badly formatted due date', { ...input, dueDate: '20/12/2026' }, ['dueDate']],
       ['a past due date', { ...input, dueDate: '2026-12-09' }, ['dueDate']],
+      ['a due date more than 5 years ahead', { ...input, dueDate: '2031-12-11' }, ['dueDate']],
       ['a blank product name', { ...input, productName: '   ' }, ['productName']],
       ['a missing product name', { quantity: 10, dueDate: '2026-12-20' }, ['productName']],
       ['an empty body', {}, ['productName', 'quantity', 'dueDate']],
     ])('400 VALIDATION_ERROR for %s', async (_, body, paths) => {
       await expectJsonError(await api.post('/api/orders').send(body), 400, validationError(...paths));
+    });
+
+    it('accepts the last allowed page and due date', async () => {
+      await api.get('/api/orders?page=10000').expect(200);
+      await api.post('/api/orders').send({ ...input, dueDate: '2031-12-10' }).expect(201);
+    });
+
+    it('413 PAYLOAD_TOO_LARGE in the standard format for a body over 100 kB, not a 500', async () => {
+      const res = await api.post('/api/orders').send({ ...input, productName: 'x'.repeat(150_000) });
+      await expectJsonError(res, 413, errorBody('PAYLOAD_TOO_LARGE', null));
+    });
+
+    it.each(['text/plain', 'application/x-www-form-urlencoded'])('415 UNSUPPORTED_MEDIA_TYPE for a %s body', async (type) => {
+      const res = await api.post('/api/orders').set('Content-Type', type).send('productName=Widget&quantity=1');
+      await expectJsonError(res, 415, errorBody('UNSUPPORTED_MEDIA_TYPE', null));
+    });
+
+    it('400 with a clear message when there is no body at all', async () => {
+      const res = await api.post('/api/orders');
+      await expectJsonError(res, 400, errorBody('VALIDATION_ERROR', [{ path: '', message: 'Send a JSON object' }]));
+      expect(res.body.error.message).toBe('Request body is required');
     });
 
     it('400 INVALID_JSON with null details for a malformed body', async () => {
@@ -219,6 +247,14 @@ describe(`orders API [${DB_CLIENT}]`, () => {
       const { id } = await createOrder();
       const res = await api.patch(`/api/orders/${idParam === ':id' ? id : idParam}`).send(body);
       await expectJsonError(res, 400, validationError(...paths));
+    });
+
+    it('415 for a non-JSON body and 400 for a missing one, as on POST', async () => {
+      const { id } = await createOrder();
+      const wrongType = await api.patch(`/api/orders/${id}`).set('Content-Type', 'text/plain').send('IN_PROGRESS');
+      await expectJsonError(wrongType, 415, errorBody('UNSUPPORTED_MEDIA_TYPE', null));
+      const empty = await api.patch(`/api/orders/${id}`);
+      await expectJsonError(empty, 400, errorBody('VALIDATION_ERROR', [{ path: '', message: 'Send a JSON object' }]));
     });
 
     it('404 NOT_FOUND with the id in details for an unknown order', async () => {

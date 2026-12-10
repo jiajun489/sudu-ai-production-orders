@@ -63,22 +63,35 @@ for (const width of [1280, 1024, 1023, 700, 400]) {
 // 200 characters with no break opportunity (the API's maximum length), e.g. a pasted SKU list.
 const UNBROKEN_NAME = `SKU-${'X'.repeat(196)}`;
 
-test('1280px: an unbroken 200-character product name scrolls inside the table region, not the page', async ({ page, seed }, testInfo) => {
-  await seed({ productName: UNBROKEN_NAME, quantity: 40, dueDate: '2026-12-20' });
+test('1280px: an unbroken 200-character product name wraps, keeping Actions on screen without scrolling', async ({ page, seed }, testInfo) => {
+  const { orderNo } = await seed({ productName: UNBROKEN_NAME, quantity: 40, dueDate: '2026-12-20' });
   await page.setViewportSize({ width: 1280, height: 900 });
   await openDashboard(page);
   await screenshot(page, testInfo, 'long-name-1280');
 
   const inner = await regionOverflow(page);
-  expect(inner.scrollWidth, 'the region absorbs the extra width').toBeGreaterThan(inner.clientWidth);
+  expect(inner.scrollWidth, 'the table fits its region').toBeLessThanOrEqual(inner.clientWidth);
   const overflow = await pageOverflow(page);
-  expect(overflow.scrollWidth, 'the page itself does not overflow').toBeLessThanOrEqual(overflow.clientWidth);
+  expect(overflow.scrollWidth, 'the page does not overflow').toBeLessThanOrEqual(overflow.clientWidth);
+  await expect(page.getByRole('button', { name: `Start, order ${orderNo}` })).toBeInViewport();
+});
 
-  // Keyboard users can scroll the region: it is focusable and named by the table caption.
+test('the table region is focusable, and keyboard-scrollable, only while it overflows', async ({ page, seed }) => {
+  await seed({ dueDate: '2026-12-20' });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openDashboard(page);
   const region = page.getByRole('region', { name: /Production orders/ });
+  await expect(region).not.toHaveAttribute('tabindex');
+
+  // Force an overflow the real data can't produce any more (stands in for e.g. heavy zoom).
+  const wide = await page.addStyleTag({ content: '.orders-table { min-width: 2400px }' });
+  await expect(region).toHaveAttribute('tabindex', '0');
   await region.focus();
   await page.keyboard.press('ArrowRight');
   await expect.poll(() => region.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+
+  await wide.evaluate((el) => el.remove());
+  await expect(region).not.toHaveAttribute('tabindex');
 });
 
 test('400px: the same name wraps inside its card', async ({ page, seed }, testInfo) => {

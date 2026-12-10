@@ -18,8 +18,15 @@ export const useOrdersStore = defineStore('orders', () => {
     loading.value = true;
     loadError.value = null;
     try {
-      const res = await api.listOrders({ page, limit: meta.value.limit, status });
+      let res = await api.listOrders({ page, limit: meta.value.limit, status });
       if (requestId !== latestRequest) return;
+      // The page can disappear under us, e.g. completing the only order on the last page while a
+      // status filter hides it. Without this the user is stranded on an empty page with no pager.
+      const lastPage = Math.max(1, Math.ceil(res.meta.total / res.meta.limit));
+      if (res.data.length === 0 && page > lastPage) {
+        res = await api.listOrders({ page: lastPage, limit: meta.value.limit, status });
+        if (requestId !== latestRequest) return;
+      }
       orders.value = res.data;
       meta.value = res.meta;
       statusFilter.value = status;

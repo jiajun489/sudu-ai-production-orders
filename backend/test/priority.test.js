@@ -31,7 +31,6 @@ describe('scorePriority', () => {
     ['due in 31 days: urgency stays 0', open(1, 31), 0, 'LOW', ['Due in 31 days', 'Quantity 1 (low volume)']],
     ['due in 15 days: urgency 0.5', open(1_000_000, 15), 70, 'HIGH', ['Due in 15 days', 'Large quantity (1,000,000)']],
     // volume boundaries
-    ['1 unit: volume 0', open(1, 30), 0, 'LOW', ['Due in 30 days', 'Quantity 1 (low volume)']],
     ['1,000,000 units: volume 1', open(1_000_000, 0), 100, 'HIGH', ['Due today', 'Large quantity (1,000,000)']],
     ['999 units: low volume', open(999, 30), 20, 'LOW', ['Due in 30 days', 'Quantity 999 (low volume)']],
     ['1,000 units: named as large', open(1_000, 30), 20, 'LOW', ['Due in 30 days', 'Large quantity (1,000)']],

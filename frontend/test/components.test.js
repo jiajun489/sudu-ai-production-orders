@@ -1,11 +1,13 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { nextTick } from 'vue';
 import OrderDashboard from '../src/components/OrderDashboard.vue';
 import OrderForm from '../src/components/OrderForm.vue';
+import OrderTable from '../src/components/OrderTable.vue';
 import PriorityCell from '../src/components/PriorityCell.vue';
 import StatusButton from '../src/components/StatusButton.vue';
-import { businessToday } from '../src/orders/status.js';
+import { addYears, businessToday } from '../src/orders/status.js';
 import { deferred, json, order, stubFetch } from './helpers.js';
 
 let fetch;
@@ -239,6 +241,20 @@ describe('OrderForm', () => {
     expect(document.activeElement.id).toBe('productName');
   });
 
+  it('caps the due date at 5 years ahead, in the picker and in validation', async () => {
+    const w = mountForm();
+    const latest = addYears(businessToday(), 5);
+    expect(w.get('#dueDate').attributes('max')).toBe(latest);
+    await w.get('#productName').setValue('Widget');
+    await w.get('#quantity').setValue('5');
+    await w.get('#dueDate').setValue(addYears(businessToday(), 6));
+    await w.get('form').trigger('submit');
+    await flushPromises();
+    expect(w.get('#dueDate').attributes('aria-invalid')).toBe('true');
+    expect(w.get('#dueDate-error').text()).toContain(`Choose ${latest} or earlier`);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('shows server validation errors on the matching field', async () => {
     const w = mountForm();
     await w.get('#productName').setValue('Widget');
@@ -276,13 +292,43 @@ describe('OrderDashboard', () => {
     for (const th of headers) expect(th.attributes('scope')).toBe('col');
   });
 
-  it('wraps the table in a focusable scroll region named by its caption', async () => {
+  it('wraps the table in a scroll region named by its caption, not focusable while nothing overflows', async () => {
     const w = await mountDashboard([order()]);
     const region = w.get('[data-table-region]');
     expect(region.attributes('role')).toBe('region');
-    expect(region.attributes('tabindex')).toBe('0');
+    expect(region.attributes('tabindex')).toBeUndefined();
     expect(w.get(`#${region.attributes('aria-labelledby')}`).element).toBe(w.get('table caption').element);
     expect(region.get('table').exists()).toBe(true);
+  });
+
+  it('makes the scroll region focusable while it overflows, and not once it fits again', async () => {
+    let onResize;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback) { onResize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const w = await mountDashboard([order()]);
+    const region = w.get('[data-table-region]');
+    const setWidths = async (scrollWidth, clientWidth) => {
+      Object.defineProperty(region.element, 'scrollWidth', { value: scrollWidth, configurable: true });
+      Object.defineProperty(region.element, 'clientWidth', { value: clientWidth, configurable: true });
+      onResize();
+      await nextTick();
+    };
+
+    await setWidths(1400, 950);
+    expect(region.attributes('tabindex')).toBe('0');
+    await setWidths(950, 950);
+    expect(region.attributes('tabindex')).toBeUndefined();
+  });
+
+  it('never captions an empty page as "Showing 21–20 of 20"', () => {
+    const w = mount(OrderTable, {
+      global: { plugins: [pinia] },
+      props: { orders: [], meta: { page: 2, limit: 20, total: 20 }, statusFilter: 'IN_PROGRESS' },
+    });
+    expect(w.get('.caption-summary').text()).toBe('No in progress orders on page 2');
   });
 
   it('shows dueDate exactly as the API sent it', async () => {

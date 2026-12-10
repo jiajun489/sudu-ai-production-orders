@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, useId } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue';
 import { useOrdersStore } from '../stores/orders.js';
 import { STATUS_ICONS, STATUS_LABELS } from '../orders/status.js';
 import PriorityCell from './PriorityCell.vue';
@@ -15,10 +15,30 @@ const emit = defineEmits(['notify']);
 const store = useOrdersStore();
 const captionId = useId();
 
+// The scroll region takes keyboard focus only while it actually overflows: a tab stop that
+// scrolls nothing is noise. A ResizeObserver on the region and on the table catches both the
+// window resizing and the content changing width.
+const region = ref(null);
+const regionScrolls = ref(false);
+let resizeObserver = null;
+const measureRegion = () => {
+  const el = region.value;
+  regionScrolls.value = Boolean(el) && el.scrollWidth > el.clientWidth;
+};
+onMounted(() => {
+  if (typeof ResizeObserver === 'undefined') return;
+  resizeObserver = new ResizeObserver(measureRegion);
+  resizeObserver.observe(region.value);
+  resizeObserver.observe(region.value.querySelector('table'));
+});
+onBeforeUnmount(() => resizeObserver?.disconnect());
+
 const summary = computed(() => {
   const { page, limit, total } = props.meta;
   const scope = props.statusFilter ? `${STATUS_LABELS[props.statusFilter].toLowerCase()} orders` : 'orders';
   if (total === 0) return `No ${scope}`;
+  // Only transient (the store steps back to the last page), but never print "Showing 21–20 of 20".
+  if (props.orders.length === 0) return `No ${scope} on page ${page}`;
   const first = (page - 1) * limit + 1;
   const last = first + props.orders.length - 1;
   return `Showing ${first}–${last} of ${total} ${scope}`;
@@ -66,8 +86,16 @@ async function restoreFocus(orderEl, listEl, index) {
     <!-- Desktop: data table, from 1024px. Below that the whole region is display:none, which also
          removes it from the a11y tree and the tab order. The region is a safety net: at 1024px and
          up the table fits, but an unbroken product name or 200% zoom scrolls inside it instead of
-         widening the page. Focusable so keyboard users can scroll it; named by the caption. -->
-    <div class="table-scroll" role="region" :aria-labelledby="captionId" tabindex="0" data-table-region>
+         widening the page. Focusable (only while it overflows) so keyboard users can scroll it;
+         named by the caption. -->
+    <div
+      ref="region"
+      class="table-scroll"
+      role="region"
+      :aria-labelledby="captionId"
+      :tabindex="regionScrolls ? 0 : undefined"
+      data-table-region
+    >
       <table class="orders-table" data-order-list>
         <caption :id="captionId">
           <!-- The visible "Orders" heading sits right above; the name is for screen-reader table navigation. -->
@@ -88,7 +116,7 @@ async function restoreFocus(orderEl, listEl, index) {
         <tbody>
           <tr v-for="order in orders" :key="order.id" data-order>
             <th scope="row" class="order-no">{{ order.orderNo }}</th>
-            <td>{{ order.productName }}</td>
+            <td class="product">{{ order.productName }}</td>
             <td class="num">{{ order.quantity.toLocaleString() }}</td>
             <td><time :datetime="order.dueDate">{{ order.dueDate }}</time></td>
             <td><PriorityCell :order="order" /></td>
@@ -202,6 +230,10 @@ time {
   font-weight: 600;
   white-space: nowrap;
 }
+.product {
+  /* An unbroken name (a pasted SKU list) wraps instead of pushing Actions off-screen. */
+  overflow-wrap: anywhere;
+}
 .num {
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -255,6 +287,8 @@ time {
   margin: 0;
   padding: 0;
   display: grid;
+  /* Two columns once there is room for two 20rem cards (e.g. 1023px), one below that. */
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
   gap: 0.75rem;
 }
 .card {

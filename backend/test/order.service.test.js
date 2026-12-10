@@ -133,6 +133,20 @@ describe(`order service [${DB_CLIENT}]`, () => {
       });
     });
 
+    it('accepts a due date exactly 5 years ahead (Asia/Kuala_Lumpur), and rejects one day more', async () => {
+      // 17:30 UTC on Dec 9 is Dec 10 in Kuala Lumpur, so the limit is 2031-12-10, not 2031-12-09.
+      const lateEvening = createOrderService({ db, clock: clockAt('2026-12-09T17:30:00Z') });
+
+      const attempt = lateEvening.create({ ...input, dueDate: '2031-12-11' });
+      await expect(attempt).rejects.toBeInstanceOf(ValidationError);
+      await expect(attempt).rejects.toMatchObject({
+        details: [{ path: 'dueDate', message: 'Must be on or before 2031-12-10 (Asia/Kuala_Lumpur)' }],
+      });
+      expect(await orderCount()).toBe(0);
+
+      await expect(lateEvening.create({ ...input, dueDate: '2031-12-10' })).resolves.toMatchObject({ dueDate: '2031-12-10' });
+    });
+
     it('does not burn order numbers on rejected input', async () => {
       await expect(service.create({ ...input, quantity: 0 })).rejects.toThrow();
       await expect(service.create({ ...input, dueDate: '2000-01-01' })).rejects.toThrow();

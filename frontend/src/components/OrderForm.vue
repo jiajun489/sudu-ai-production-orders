@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, reactive, ref } from 'vue';
 import { useOrdersStore } from '../stores/orders.js';
-import { businessToday } from '../orders/status.js';
+import { MAX_DUE_YEARS, addYears, businessToday } from '../orders/status.js';
 
 const emit = defineEmits(['notify']);
 const store = useOrdersStore();
@@ -21,6 +21,7 @@ const onEdit = (field) => {
   errors[field] = '';
 };
 const today = computed(() => businessToday());
+const latestDue = computed(() => addYears(today.value, MAX_DUE_YEARS));
 
 /** IDs for aria-describedby: the hint (if any) plus the error (only while one is shown). */
 const describedBy = (field, hasHint = false) =>
@@ -44,7 +45,9 @@ function validate() {
     ? 'Choose a due date.'
     : values.dueDate < today.value
       ? `Choose ${today.value} or later.`
-      : '';
+      : values.dueDate > latestDue.value
+        ? `Choose ${latestDue.value} or earlier (up to ${MAX_DUE_YEARS} years ahead).`
+        : '';
 
   return FIELDS.every((f) => !errors[f]);
 }
@@ -149,7 +152,7 @@ function applyServerErrors(err) {
 
     <div class="field">
       <label for="dueDate">Due date</label>
-      <p id="dueDate-hint" class="hint">Today or later, Malaysia time.</p>
+      <p id="dueDate-hint" class="hint">Today or up to {{ MAX_DUE_YEARS }} years ahead, Malaysia time.</p>
       <input
         id="dueDate"
         :ref="inputs.dueDate"
@@ -157,6 +160,7 @@ function applyServerErrors(err) {
         @input="onEdit('dueDate')"
         type="date"
         :min="today"
+        :max="latestDue"
         required
         :aria-invalid="errors.dueDate ? 'true' : undefined"
         :aria-describedby="describedBy('dueDate', true)"

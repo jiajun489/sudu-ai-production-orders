@@ -54,7 +54,7 @@ cd backend && npm run migrate && npm start     # API on :3000
 cd frontend && npm ci && npm run dev           # UI on :5173
 ```
 
-**Layout.** The dashboard shows a table from 1024px wide and a card list below that (`@media (max-width: 1023.98px)`, so 1023px gets cards). A narrower table would hide the Actions column behind a horizontal scroll on tablets. The table also sits in a focusable, labelled scroll region. At 1024px and wider it fits without scrolling, but an unbroken product name or 200% browser zoom scrolls inside the region and never widens the page.
+**Layout.** The dashboard shows a table from 1024px wide and a card list below that (`@media (max-width: 1023.98px)`, so 1023px gets cards). A narrower table would hide the Actions column behind a horizontal scroll on tablets. The table also sits in a labelled scroll region, which becomes focusable only while it overflows. At 1024px and wider the table fits without scrolling, and an unbroken product name wraps inside its cell; if the table ever does outgrow the region, it scrolls there and never widens the page.
 
 The API sends no CORS headers, so the Vite dev server proxies `/api` to it. To proxy to a different API port, set `API_URL`, e.g. `API_URL=http://localhost:4000 npm run dev`. A production deployment needs the same thing: serve `frontend/dist` and `/api` from one origin, e.g. behind a reverse proxy.
 

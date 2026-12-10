@@ -26,10 +26,14 @@ export const updateStatusBody = z
 
 export const orderIdParams = z.object({ id: z.coerce.number().int().positive() });
 
+export const MAX_PAGE = 10_000;
+
 export const listOrdersQuery = z
   .object({
     status: z.enum(STATUSES).optional(),
-    page: z.coerce.number().int().min(1).default(1),
+    // Offset pagination: page 10,000 at the maximum limit is already a 1,000,000-row OFFSET.
+    // Beyond that, keyset pagination is the answer, not a bigger number.
+    page: z.coerce.number().int().min(1).max(MAX_PAGE).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(20),
   })
   .strict();

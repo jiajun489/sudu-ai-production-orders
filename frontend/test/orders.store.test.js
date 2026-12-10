@@ -41,6 +41,60 @@ describe('fetchOrders', () => {
   });
 });
 
+describe('fetchOrders when the page no longer exists', () => {
+  const pageOf = (data, page, total) => json(200, { data, meta: { page, limit: 20, total } });
+
+  it('steps back to the last page when a reload comes back empty past the end', async () => {
+    const store = useOrdersStore();
+    fetch.mockResolvedValueOnce(pageOf([order({ id: 21 })], 2, 21));
+    await store.fetchOrders({ page: 2, status: 'IN_PROGRESS' });
+
+    // e.g. the only order on page 2 was completed under the In progress filter
+    fetch.mockResolvedValueOnce(pageOf([], 2, 20));
+    fetch.mockResolvedValueOnce(pageOf([order({ id: 1 })], 1, 20));
+    await store.fetchOrders();
+
+    expect(fetch.mock.calls.slice(1).map(([url]) => url)).toEqual([
+      '/api/orders?page=2&limit=20&status=IN_PROGRESS',
+      '/api/orders?page=1&limit=20&status=IN_PROGRESS',
+    ]);
+    expect(store.meta).toEqual({ page: 1, limit: 20, total: 20 });
+    expect(store.orders.map((o) => o.id)).toEqual([1]);
+    expect(store.statusFilter).toBe('IN_PROGRESS');
+  });
+
+  it('goes back to page 1 when nothing is left at all', async () => {
+    const store = useOrdersStore();
+    fetch.mockResolvedValueOnce(pageOf([], 3, 0));
+    fetch.mockResolvedValueOnce(pageOf([], 1, 0));
+    await store.fetchOrders({ page: 3 });
+    expect(store.meta.page).toBe(1);
+  });
+
+  it('does not refetch an empty first page, or a page that exists', async () => {
+    const store = useOrdersStore();
+    fetch.mockResolvedValueOnce(pageOf([], 1, 0));
+    await store.fetchOrders({ page: 1 });
+    fetch.mockResolvedValueOnce(pageOf([order()], 2, 21));
+    await store.fetchOrders({ page: 2 });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('discards the step-back if a newer request started meanwhile', async () => {
+    const store = useOrdersStore();
+    const stepBack = deferred();
+    fetch.mockResolvedValueOnce(pageOf([], 2, 20));
+    fetch.mockReturnValueOnce(stepBack.promise);
+    const first = store.fetchOrders({ page: 2 });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    fetch.mockResolvedValueOnce(pageOf([order({ id: 9 })], 1, 1));
+    await store.fetchOrders({ page: 1, status: 'PENDING' });
+    stepBack.resolve(pageOf([order({ id: 1 })], 1, 20));
+    await first;
+    expect(store.orders.map((o) => o.id)).toEqual([9]);
+  });
+});
+
 describe('createOrder', () => {
   it('posts the input and reloads the current page', async () => {
     const store = await loaded([]);

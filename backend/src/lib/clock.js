@@ -23,6 +23,14 @@ export const daysBetween = (from, to) => dayNumber(to) - dayNumber(from);
 
 export const addDays = (day, n) => new Date((dayNumber(day) + n) * DAY_MS).toISOString().slice(0, 10);
 
+/** Same month and day `n` years later; 29 February becomes 28 February in a non-leap year. */
+export function addYears(day, n) {
+  const [y, m, d] = day.split('-').map(Number);
+  const target = new Date(Date.UTC(y + n, m - 1, d));
+  if (target.getUTCMonth() !== m - 1) target.setUTCDate(0); // rolled into March: last day of February
+  return target.toISOString().slice(0, 10);
+}
+
 /** A clock frozen at 10:00 Asia/Kuala_Lumpur (02:00 UTC) on business day `day`. */
 export const fixedDayClock = (day) => ({ now: () => new Date(`${day}T02:00:00.000Z`) });
 
