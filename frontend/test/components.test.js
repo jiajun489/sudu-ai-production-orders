@@ -276,6 +276,15 @@ describe('OrderDashboard', () => {
     for (const th of headers) expect(th.attributes('scope')).toBe('col');
   });
 
+  it('wraps the table in a focusable scroll region named by its caption', async () => {
+    const w = await mountDashboard([order()]);
+    const region = w.get('[data-table-region]');
+    expect(region.attributes('role')).toBe('region');
+    expect(region.attributes('tabindex')).toBe('0');
+    expect(w.get(`#${region.attributes('aria-labelledby')}`).element).toBe(w.get('table caption').element);
+    expect(region.get('table').exists()).toBe(true);
+  });
+
   it('shows dueDate exactly as the API sent it', async () => {
     const w = await mountDashboard([order({ dueDate: '2026-12-31' })]);
     const time = w.get('tbody time');

@@ -94,6 +94,9 @@ const reasonsId = useId();
   margin: 0;
   color: var(--color-muted);
   font-size: 0.875rem;
+}
+/* "Projected finish" may wrap above the date in a tight table column; the date itself never splits. */
+.finish time {
   white-space: nowrap;
 }
 .reasons-toggle {

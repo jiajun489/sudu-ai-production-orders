@@ -102,6 +102,9 @@ onMounted(() => load());
   margin: 0 auto;
   padding: 1.5rem 1rem 3rem;
   display: grid;
+  /* minmax(0, …): a grid track otherwise grows to its widest item's min-content, so one wide
+     table would widen the whole page. The page now never exceeds the viewport. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.5rem;
 }
 h1 {

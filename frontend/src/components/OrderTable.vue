@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick } from 'vue';
+import { computed, nextTick, useId } from 'vue';
 import { useOrdersStore } from '../stores/orders.js';
 import { STATUS_ICONS, STATUS_LABELS } from '../orders/status.js';
 import PriorityCell from './PriorityCell.vue';
@@ -13,6 +13,7 @@ const props = defineProps({
 });
 const emit = defineEmits(['notify']);
 const store = useOrdersStore();
+const captionId = useId();
 
 const summary = computed(() => {
   const { page, limit, total } = props.meta;
@@ -62,54 +63,59 @@ async function restoreFocus(orderEl, listEl, index) {
 
 <template>
   <div class="orders" :aria-busy="loading ? 'true' : 'false'">
-    <!-- Desktop: data table. Hidden below 640px (display:none also removes it from the a11y tree). -->
-    <table class="orders-table" data-order-list>
-      <caption>
-        <!-- The visible "Orders" heading sits right above; the name is for screen-reader table navigation. -->
-        <span class="visually-hidden">Production orders: </span>
-        <span class="caption-summary">{{ summary }}</span>
-      </caption>
-      <thead>
-        <tr>
-          <th scope="col">Order no.</th>
-          <th scope="col">Product</th>
-          <th scope="col" class="num">Quantity</th>
-          <th scope="col">Due date</th>
-          <th scope="col">Priority</th>
-          <th scope="col">Status</th>
-          <th scope="col">Actions</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="order in orders" :key="order.id" data-order>
-          <th scope="row" class="order-no">{{ order.orderNo }}</th>
-          <td>{{ order.productName }}</td>
-          <td class="num">{{ order.quantity.toLocaleString() }}</td>
-          <td><time :datetime="order.dueDate">{{ order.dueDate }}</time></td>
-          <td class="priority-cell"><PriorityCell :order="order" /></td>
-          <td>
-            <span class="status" :class="`status--${order.status}`" tabindex="-1" data-status>
-              <span class="status-icon" aria-hidden="true">{{ STATUS_ICONS[order.status] }}</span>
-              {{ STATUS_LABELS[order.status] }}
-              <span v-if="store.isPending(order.id)" class="status-saving">(saving…)</span>
-            </span>
-          </td>
-          <td>
-            <div class="actions" data-order-actions>
-              <StatusButton
-                :order="order"
-                :pending="store.isPending(order.id)"
-                @select="(target, trigger) => onSelect(order, target, trigger)"
-              />
-              <span v-if="order.allowedTransitions.length === 0" class="muted">None</span>
-            </div>
-          </td>
-        </tr>
-        <tr v-if="orders.length === 0 && !loading">
-          <td colspan="7" class="empty" tabindex="-1" data-empty>No orders to show.</td>
-        </tr>
-      </tbody>
-    </table>
+    <!-- Desktop: data table, from 1024px. Below that the whole region is display:none, which also
+         removes it from the a11y tree and the tab order. The region is a safety net: at 1024px and
+         up the table fits, but an unbroken product name or 200% zoom scrolls inside it instead of
+         widening the page. Focusable so keyboard users can scroll it; named by the caption. -->
+    <div class="table-scroll" role="region" :aria-labelledby="captionId" tabindex="0" data-table-region>
+      <table class="orders-table" data-order-list>
+        <caption :id="captionId">
+          <!-- The visible "Orders" heading sits right above; the name is for screen-reader table navigation. -->
+          <span class="visually-hidden">Production orders: </span>
+          <span class="caption-summary">{{ summary }}</span>
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">Order no.</th>
+            <th scope="col">Product</th>
+            <th scope="col" class="num">Quantity</th>
+            <th scope="col">Due date</th>
+            <th scope="col">Priority</th>
+            <th scope="col">Status</th>
+            <th scope="col">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="order in orders" :key="order.id" data-order>
+            <th scope="row" class="order-no">{{ order.orderNo }}</th>
+            <td>{{ order.productName }}</td>
+            <td class="num">{{ order.quantity.toLocaleString() }}</td>
+            <td><time :datetime="order.dueDate">{{ order.dueDate }}</time></td>
+            <td><PriorityCell :order="order" /></td>
+            <td>
+              <span class="status" :class="`status--${order.status}`" tabindex="-1" data-status>
+                <span class="status-icon" aria-hidden="true">{{ STATUS_ICONS[order.status] }}</span>
+                {{ STATUS_LABELS[order.status] }}
+                <span v-if="store.isPending(order.id)" class="status-saving">(saving…)</span>
+              </span>
+            </td>
+            <td>
+              <div class="actions" data-order-actions>
+                <StatusButton
+                  :order="order"
+                  :pending="store.isPending(order.id)"
+                  @select="(target, trigger) => onSelect(order, target, trigger)"
+                />
+                <span v-if="order.allowedTransitions.length === 0" class="muted">None</span>
+              </div>
+            </td>
+          </tr>
+          <tr v-if="orders.length === 0 && !loading">
+            <td colspan="7" class="empty" tabindex="-1" data-empty>No orders to show.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
 
     <!-- Mobile: card list. -->
     <div class="orders-cards" data-order-list>
@@ -154,6 +160,12 @@ async function restoreFocus(orderEl, listEl, index) {
 </template>
 
 <style scoped>
+.table-scroll {
+  overflow-x: auto;
+  /* Makes the region the containing block of its absolutely positioned descendants (the
+     .visually-hidden spans). Without it they escape the overflow clipping and widen the page. */
+  position: relative;
+}
 .orders-table {
   width: 100%;
   border-collapse: collapse;
@@ -168,7 +180,8 @@ caption {
 }
 th,
 td {
-  padding: 0.625rem 0.75rem;
+  /* 0.625rem sides: the 7-column table must fit the 1024px viewport without scrolling. */
+  padding: 0.625rem;
   text-align: left;
   vertical-align: middle;
   border-bottom: 1px solid var(--color-border);
@@ -188,9 +201,6 @@ time {
   font-family: var(--font-mono);
   font-weight: 600;
   white-space: nowrap;
-}
-.priority-cell {
-  min-width: 11rem;
 }
 .num {
   text-align: right;
@@ -263,7 +273,9 @@ time {
   display: grid;
   gap: 0.375rem;
 }
-.card-fields div {
+/* Direct children only: scoped styles also reach a child component's root element, so a bare
+   descendant selector would turn PriorityCell's own <div> into this flex row too. */
+.card-fields > div {
   display: flex;
   justify-content: space-between;
   gap: 1rem;
@@ -273,6 +285,7 @@ time {
 }
 .card-fields dd {
   margin: 0;
+  overflow-wrap: anywhere; /* an unbroken product name wraps instead of widening the card */
   text-align: right;
 }
 .cards-summary {
@@ -280,8 +293,10 @@ time {
   color: var(--color-muted);
 }
 
-@media (max-width: 639.98px) {
-  .orders-table {
+/* Cards below 1024px, table from 1024px. .98 rather than 1023: under browser zoom the viewport
+   can be fractional (e.g. 1023.5px), and max-width: 1023px would leave it matching neither. */
+@media (max-width: 1023.98px) {
+  .table-scroll {
     display: none;
   }
   .orders-cards {
