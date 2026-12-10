@@ -1,4 +1,4 @@
-import { ValidationError } from '../errors.js';
+import { ValidationError, zodIssues } from '../errors.js';
 
 /**
  * validate({ body, query, params }) -> middleware that puts parsed values on req.valid.
@@ -10,7 +10,7 @@ export const validate = (schemas) => (req, res, next) => {
   for (const [part, schema] of Object.entries(schemas)) {
     const result = schema.safeParse(req[part]);
     if (result.success) req.valid[part] = result.data;
-    else issues.push(...result.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })));
+    else issues.push(...zodIssues(result.error));
   }
   if (issues.length) return next(new ValidationError('Invalid request', issues));
   next();

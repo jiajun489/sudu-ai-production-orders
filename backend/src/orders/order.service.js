@@ -1,6 +1,7 @@
-import { InvalidTransitionError, NotFoundError, ValidationError, VersionConflictError } from '../errors.js';
+import { InvalidTransitionError, NotFoundError, ValidationError, VersionConflictError, zodIssues } from '../errors.js';
 import { businessDate, systemClock } from '../lib/clock.js';
 import { createOrderRepository } from './order.repository.js';
+import { createOrderBody } from './order.schemas.js';
 import { TRANSITIONS, canTransition } from './status.js';
 
 const present = (order) => ({ ...order, allowedTransitions: TRANSITIONS[order.status] });
@@ -28,7 +29,13 @@ export function createOrderService({ db, clock = systemClock }) {
       return { data: rows.map(present), meta: { page, limit, total } };
     },
 
-    async create({ productName, quantity, dueDate }) {
+    async create(input) {
+      // The service must not trust its caller: without this, SQLite stores quantity 1.5 as-is
+      // and quantity 0 surfaces as a raw CHECK-constraint error (HTTP 500).
+      const parsed = createOrderBody.safeParse(input);
+      if (!parsed.success) throw new ValidationError('Invalid request', zodIssues(parsed.error));
+      const { productName, quantity, dueDate } = parsed.data;
+
       const now = clock.now();
       const today = businessDate(now);
       if (dueDate < today) {

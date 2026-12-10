@@ -20,9 +20,19 @@ const expectedOrder = {
   allowedTransitions: ['IN_PROGRESS'],
 };
 
-const errorBody = (code) => ({
-  error: { code, message: expect.any(String), details: expect.anything() },
-});
+// The error envelope is an exact contract: toEqual fails on any extra or missing key.
+const errorBody = (code, details) => ({ error: { code, message: expect.any(String), details } });
+const validationError = (...paths) =>
+  errorBody(
+    'VALIDATION_ERROR',
+    expect.arrayContaining(paths.map((path) => ({ path, message: expect.any(String) }))),
+  );
+
+async function expectJsonError(res, status, body) {
+  expect(res.status).toBe(status);
+  expect(res.headers['content-type']).toMatch(/^application\/json/);
+  expect(res.body).toEqual(body);
+}
 
 describe(`orders API [${DB_CLIENT}]`, () => {
   let db;
@@ -35,7 +45,9 @@ describe(`orders API [${DB_CLIENT}]`, () => {
   beforeEach(() => resetDb(db));
   afterAll(() => db.destroy());
 
-  it('returns the identical order shape from POST, GET and PATCH', async () => {
+  const createOrder = async (body = input) => (await api.post('/api/orders').send(body).expect(201)).body;
+
+  it('returns the identical order shape from POST (201), GET (200) and PATCH (200)', async () => {
     const created = await api.post('/api/orders').send(input).expect(201);
     expect(created.body).toEqual(expectedOrder);
 
@@ -54,58 +66,100 @@ describe(`orders API [${DB_CLIENT}]`, () => {
     });
   });
 
-  it('lists by due date then id, filtered by status, with a numeric total', async () => {
-    const late = (await api.post('/api/orders').send({ ...input, dueDate: '2026-12-31' })).body;
-    const early = (await api.post('/api/orders').send({ ...input, dueDate: '2026-12-15' })).body;
-    await api.patch(`/api/orders/${early.id}`).send({ status: 'IN_PROGRESS', version: 1 });
+  describe('GET /api/orders', () => {
+    it('200 with an empty page when there are no orders', async () => {
+      const res = await api.get('/api/orders').expect(200);
+      expect(res.body).toEqual({ data: [], meta: { page: 1, limit: 20, total: 0 } });
+    });
 
-    const all = await api.get('/api/orders').expect(200);
-    expect(all.body.data.map((o) => o.id)).toEqual([early.id, late.id]);
+    it('lists by due date then id, filtered by status, with a numeric total', async () => {
+      const late = await createOrder({ ...input, dueDate: '2026-12-31' });
+      const early = await createOrder({ ...input, dueDate: '2026-12-15' });
+      await api.patch(`/api/orders/${early.id}`).send({ status: 'IN_PROGRESS', version: 1 }).expect(200);
 
-    const pending = await api.get('/api/orders?status=PENDING&limit=1').expect(200);
-    expect(pending.body.data.map((o) => o.id)).toEqual([late.id]);
-    expect(pending.body.meta).toEqual({ page: 1, limit: 1, total: 1 });
+      const all = await api.get('/api/orders').expect(200);
+      expect(all.body.data.map((o) => o.id)).toEqual([early.id, late.id]);
+
+      const pending = await api.get('/api/orders?status=PENDING&limit=1').expect(200);
+      expect(pending.body.data.map((o) => o.id)).toEqual([late.id]);
+      expect(pending.body.meta).toEqual({ page: 1, limit: 1, total: 1 });
+    });
+
+    it.each([
+      ['status=DONE', 'status'],
+      ['page=0', 'page'],
+      ['page=abc', 'page'],
+      ['limit=0', 'limit'],
+      ['limit=101', 'limit'],
+      ['limit=2.5', 'limit'],
+      ['sort=priority', ''], // unknown parameter: reported on the object itself
+    ])('400 VALIDATION_ERROR for ?%s', async (query, path) => {
+      await expectJsonError(await api.get(`/api/orders?${query}`), 400, validationError(path));
+    });
   });
 
-  it.each([
-    ['unknown field', { ...input, priority: 1 }],
-    ['zero quantity', { ...input, quantity: 0 }],
-    ['fractional quantity', { ...input, quantity: 1.5 }],
-    ['quantity as string', { ...input, quantity: '10' }],
-    ['impossible date', { ...input, dueDate: '2026-02-30' }],
-    ['past date', { ...input, dueDate: '2026-12-09' }],
-    ['missing product name', { quantity: 10, dueDate: '2026-12-20' }],
-  ])('rejects %s with 400 VALIDATION_ERROR', async (_, body) => {
-    const res = await api.post('/api/orders').send(body).expect(400);
-    expect(res.body).toEqual(errorBody('VALIDATION_ERROR'));
+  describe('POST /api/orders', () => {
+    it.each([
+      ['an unknown field', { ...input, priority: 1 }, ['']],
+      ['zero quantity', { ...input, quantity: 0 }, ['quantity']],
+      ['negative quantity', { ...input, quantity: -1 }, ['quantity']],
+      ['fractional quantity', { ...input, quantity: 1.5 }, ['quantity']],
+      ['quantity as a string', { ...input, quantity: '10' }, ['quantity']],
+      ['an impossible due date', { ...input, dueDate: '2026-02-30' }, ['dueDate']],
+      ['a badly formatted due date', { ...input, dueDate: '20/12/2026' }, ['dueDate']],
+      ['a past due date', { ...input, dueDate: '2026-12-09' }, ['dueDate']],
+      ['a blank product name', { ...input, productName: '   ' }, ['productName']],
+      ['a missing product name', { quantity: 10, dueDate: '2026-12-20' }, ['productName']],
+      ['an empty body', {}, ['productName', 'quantity', 'dueDate']],
+    ])('400 VALIDATION_ERROR for %s', async (_, body, paths) => {
+      await expectJsonError(await api.post('/api/orders').send(body), 400, validationError(...paths));
+    });
+
+    it('400 INVALID_JSON with null details for a malformed body', async () => {
+      const res = await api.post('/api/orders').set('Content-Type', 'application/json').send('{"oops"');
+      await expectJsonError(res, 400, errorBody('INVALID_JSON', null));
+    });
   });
 
-  it('rejects malformed JSON with 400 INVALID_JSON', async () => {
-    const res = await api.post('/api/orders').set('Content-Type', 'application/json').send('{"oops"').expect(400);
-    expect(res.body).toEqual({ error: { code: 'INVALID_JSON', message: expect.any(String), details: null } });
-  });
+  describe('PATCH /api/orders/:id', () => {
+    it.each([
+      ['a non-numeric id', 'abc', { status: 'IN_PROGRESS', version: 1 }, ['id']],
+      ['a zero id', '0', { status: 'IN_PROGRESS', version: 1 }, ['id']],
+      ['an unknown status', ':id', { status: 'DONE', version: 1 }, ['status']],
+      ['a missing version', ':id', { status: 'IN_PROGRESS' }, ['version']],
+      ['a zero version', ':id', { status: 'IN_PROGRESS', version: 0 }, ['version']],
+      ['version as a string', ':id', { status: 'IN_PROGRESS', version: '1' }, ['version']],
+    ])('400 VALIDATION_ERROR for %s', async (_, idParam, body, paths) => {
+      const { id } = await createOrder();
+      const res = await api.patch(`/api/orders/${idParam === ':id' ? id : idParam}`).send(body);
+      await expectJsonError(res, 400, validationError(...paths));
+    });
 
-  it('rejects limit above 100 and unknown query params with 400', async () => {
-    await api.get('/api/orders?limit=101').expect(400);
-    await api.get('/api/orders?sort=priority').expect(400);
-  });
+    it('404 NOT_FOUND with the id in details for an unknown order', async () => {
+      const res = await api.patch('/api/orders/424242').send({ status: 'IN_PROGRESS', version: 1 });
+      await expectJsonError(res, 404, errorBody('NOT_FOUND', { id: 424242 }));
+    });
 
-  it('maps domain errors to 404 and 409', async () => {
-    const res404 = await api.patch('/api/orders/424242').send({ status: 'IN_PROGRESS', version: 1 }).expect(404);
-    expect(res404.body).toEqual(errorBody('NOT_FOUND'));
+    it('409 INVALID_TRANSITION with from/to/allowedTransitions in details', async () => {
+      const { id } = await createOrder();
+      const res = await api.patch(`/api/orders/${id}`).send({ status: 'COMPLETED', version: 1 });
+      await expectJsonError(
+        res,
+        409,
+        errorBody('INVALID_TRANSITION', { from: 'PENDING', to: 'COMPLETED', allowedTransitions: ['IN_PROGRESS'] }),
+      );
+    });
 
-    const { id } = (await api.post('/api/orders').send(input)).body;
-    const invalid = await api.patch(`/api/orders/${id}`).send({ status: 'COMPLETED', version: 1 }).expect(409);
-    expect(invalid.body).toEqual(errorBody('INVALID_TRANSITION'));
+    it('409 VERSION_CONFLICT with the current version and status in details', async () => {
+      const { id } = await createOrder();
+      await api.patch(`/api/orders/${id}`).send({ status: 'IN_PROGRESS', version: 1 }).expect(200);
 
-    await api.patch(`/api/orders/${id}`).send({ status: 'IN_PROGRESS', version: 1 }).expect(200);
-    const stale = await api.patch(`/api/orders/${id}`).send({ status: 'PENDING', version: 1 }).expect(409);
-    expect(stale.body).toEqual({
-      error: {
-        code: 'VERSION_CONFLICT',
-        message: expect.any(String),
-        details: { currentVersion: 2, currentStatus: 'IN_PROGRESS' },
-      },
+      const res = await api.patch(`/api/orders/${id}`).send({ status: 'COMPLETED', version: 1 });
+      await expectJsonError(
+        res,
+        409,
+        errorBody('VERSION_CONFLICT', { currentVersion: 2, currentStatus: 'IN_PROGRESS' }),
+      );
     });
   });
 });

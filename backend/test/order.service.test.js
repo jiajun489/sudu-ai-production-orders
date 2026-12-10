@@ -2,9 +2,36 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { InvalidTransitionError, ValidationError, VersionConflictError } from '../src/errors.js';
 import { createOrderService } from '../src/orders/order.service.js';
+import { STATUSES } from '../src/orders/status.js';
 import { DB_CLIENT, createTestDb, fixedClock, isPg, resetDb } from './helpers.js';
 
 const input = { productName: 'Widget', quantity: 10, dueDate: '2026-12-20' };
+
+const clockAt = (iso) => ({ now: () => new Date(iso) });
+
+// Written out by hand on purpose: deriving it from TRANSITIONS would only test the table against itself.
+//   ok      -> status changes, version + 1, one audit event appended
+//   invalid -> InvalidTransitionError, nothing written
+//   noop    -> same-status request: current order returned, nothing written, version not checked
+const TRANSITION_TABLE = [
+  ['PENDING', 'PENDING', 'noop'],
+  ['PENDING', 'IN_PROGRESS', 'ok'],
+  ['PENDING', 'COMPLETED', 'invalid'],
+  ['IN_PROGRESS', 'PENDING', 'ok'],
+  ['IN_PROGRESS', 'IN_PROGRESS', 'noop'],
+  ['IN_PROGRESS', 'COMPLETED', 'ok'],
+  ['COMPLETED', 'PENDING', 'invalid'],
+  ['COMPLETED', 'IN_PROGRESS', 'invalid'],
+  ['COMPLETED', 'COMPLETED', 'noop'],
+];
+const rowsWith = (outcome) => TRANSITION_TABLE.filter(([, , o]) => o === outcome);
+
+// Shortest legal path from a fresh order to each status.
+const PATH_TO = {
+  PENDING: [],
+  IN_PROGRESS: ['IN_PROGRESS'],
+  COMPLETED: ['IN_PROGRESS', 'COMPLETED'],
+};
 
 describe(`order service [${DB_CLIENT}]`, () => {
   let db;
@@ -19,29 +46,46 @@ describe(`order service [${DB_CLIENT}]`, () => {
 
   const eventsFor = (orderId) =>
     db('order_status_events').where({ order_id: orderId }).orderBy('id').select('from_status', 'to_status');
+  const orderCount = async () => Number((await db('production_orders').count({ n: '*' }))[0].n);
+  const storedOrder = (id) => db('production_orders').where({ id }).first('status', 'version');
+
+  async function orderIn(status) {
+    let order = await service.create(input);
+    for (const next of PATH_TO[status]) {
+      order = await service.updateStatus(order.id, { status: next, version: order.version });
+    }
+    expect(order.status).toBe(status); // guards the fixture itself
+    return order;
+  }
 
   describe('create', () => {
-    it('creates a PENDING order with an order number, version 1 and a creation event', async () => {
-      const order = await service.create(input);
+    it('creates a PENDING order, version 1, numbered PO-<YYYYMMDD>-<NNNN>, with a creation event', async () => {
+      const first = await service.create(input);
+      const second = await service.create(input);
 
-      expect(order).toMatchObject({
-        orderNo: 'PO-20261210-0001',
+      expect(first).toMatchObject({
         status: 'PENDING',
         version: 1,
+        quantity: 10,
         dueDate: '2026-12-20',
         allowedTransitions: ['IN_PROGRESS'],
       });
-      expect(await eventsFor(order.id)).toEqual([{ from_status: null, to_status: 'PENDING' }]);
+      expect(first.orderNo).toMatch(/^PO-\d{8}-\d{4}$/);
+      expect([first.orderNo, second.orderNo]).toEqual(['PO-20261210-0001', 'PO-20261210-0002']);
+      expect(await eventsFor(first.id)).toEqual([{ from_status: null, to_status: 'PENDING' }]);
     });
 
-    it('rejects a past due date using the Asia/Kuala_Lumpur calendar day', async () => {
-      // 17:30 UTC on Dec 9 is already 01:30 on Dec 10 in Kuala Lumpur.
-      const lateEvening = createOrderService({ db, clock: { now: () => new Date('2026-12-09T17:30:00Z') } });
+    it('restarts the sequence each Asia/Kuala_Lumpur calendar day, weekends included', async () => {
+      await service.create(input); // Thu 2026-12-10, 10:00 in KL
 
-      await expect(lateEvening.create({ ...input, dueDate: '2026-12-09' })).rejects.toBeInstanceOf(ValidationError);
-      await expect(lateEvening.create({ ...input, dueDate: '2026-12-10' })).resolves.toMatchObject({
-        orderNo: 'PO-20261210-0001',
-      });
+      // 16:00 UTC Thu = 00:00 Fri in KL: the date flips at KL midnight, not UTC midnight.
+      await expect(createOrderService({ db, clock: clockAt('2026-12-10T16:00:00Z') }).create(input)).resolves.toMatchObject(
+        { orderNo: 'PO-20261211-0001' },
+      );
+      // Saturday gets its own sequence: the counter is per calendar day, not per working day.
+      await expect(createOrderService({ db, clock: clockAt('2026-12-12T02:00:00Z') }).create(input)).resolves.toMatchObject(
+        { orderNo: 'PO-20261212-0001' },
+      );
     });
 
     it('gives concurrently created orders unique, gap-free order numbers', async () => {
@@ -52,60 +96,123 @@ describe(`order service [${DB_CLIENT}]`, () => {
       expect(new Set(orderNos).size).toBe(n);
       expect(orderNos).toEqual(Array.from({ length: n }, (_, i) => `PO-20261210-${String(i + 1).padStart(4, '0')}`));
     });
+
+    it('accepts the smallest valid quantity', async () => {
+      await expect(service.create({ ...input, quantity: 1 })).resolves.toMatchObject({ quantity: 1 });
+    });
+
+    it.each([
+      ['zero', 0],
+      ['negative', -5],
+      ['fractional', 1.5],
+      ['numeric string', '10'],
+      ['NaN', Number.NaN],
+      ['missing', undefined],
+    ])('rejects a %s quantity with ValidationError and writes nothing', async (_, quantity) => {
+      const attempt = service.create({ ...input, quantity });
+
+      await expect(attempt).rejects.toBeInstanceOf(ValidationError);
+      await expect(attempt).rejects.toMatchObject({
+        code: 'VALIDATION_ERROR',
+        details: [expect.objectContaining({ path: 'quantity' })],
+      });
+      expect(await orderCount()).toBe(0);
+    });
+
+    it('rejects a past due date using the Asia/Kuala_Lumpur calendar day, and writes nothing', async () => {
+      // 17:30 UTC on Dec 9 is already 01:30 on Dec 10 in Kuala Lumpur.
+      const lateEvening = createOrderService({ db, clock: clockAt('2026-12-09T17:30:00Z') });
+
+      const attempt = lateEvening.create({ ...input, dueDate: '2026-12-09' });
+      await expect(attempt).rejects.toBeInstanceOf(ValidationError);
+      await expect(attempt).rejects.toMatchObject({ details: [expect.objectContaining({ path: 'dueDate' })] });
+      expect(await orderCount()).toBe(0);
+
+      await expect(lateEvening.create({ ...input, dueDate: '2026-12-10' })).resolves.toMatchObject({
+        orderNo: 'PO-20261210-0001',
+      });
+    });
+
+    it('does not burn order numbers on rejected input', async () => {
+      await expect(service.create({ ...input, quantity: 0 })).rejects.toThrow();
+      await expect(service.create({ ...input, dueDate: '2000-01-01' })).rejects.toThrow();
+
+      await expect(service.create(input)).resolves.toMatchObject({ orderNo: 'PO-20261210-0001' });
+    });
   });
 
-  describe('updateStatus', () => {
-    it('applies a valid transition, bumps the version and records an event', async () => {
-      const order = await service.create(input);
-      const updated = await service.updateStatus(order.id, { status: 'IN_PROGRESS', version: 1 });
-
-      expect(updated).toMatchObject({ status: 'IN_PROGRESS', version: 2, allowedTransitions: ['PENDING', 'COMPLETED'] });
-      expect(await eventsFor(order.id)).toEqual([
-        { from_status: null, to_status: 'PENDING' },
-        { from_status: 'PENDING', to_status: 'IN_PROGRESS' },
-      ]);
+  describe('updateStatus transitions', () => {
+    it('the table covers every (from, to) pair exactly once', () => {
+      const pairs = TRANSITION_TABLE.map(([from, to]) => `${from}->${to}`);
+      const all = STATUSES.flatMap((from) => STATUSES.map((to) => `${from}->${to}`));
+      expect([...pairs].sort()).toEqual([...all].sort());
     });
 
-    it('returns the current order for a same-status request without checking the version', async () => {
-      const order = await service.create(input);
+    it.each(rowsWith('ok'))('%s -> %s is allowed: version + 1 and one audit event', async (from, to) => {
+      const order = await orderIn(from);
+      const eventsBefore = await eventsFor(order.id);
 
-      await expect(service.updateStatus(order.id, { status: 'PENDING', version: 999 })).resolves.toMatchObject({
-        status: 'PENDING',
-        version: 1,
-      });
-      expect(await eventsFor(order.id)).toHaveLength(1);
+      const updated = await service.updateStatus(order.id, { status: to, version: order.version });
+
+      expect(updated).toMatchObject({ status: to, version: order.version + 1 });
+      expect(await eventsFor(order.id)).toEqual([...eventsBefore, { from_status: from, to_status: to }]);
     });
 
-    it('rejects a stale version with VERSION_CONFLICT', async () => {
-      const order = await service.create(input);
-      await service.updateStatus(order.id, { status: 'IN_PROGRESS', version: 1 });
+    it.each(rowsWith('invalid'))('%s -> %s is rejected with INVALID_TRANSITION', async (from, to) => {
+      const order = await orderIn(from);
+      const eventsBefore = await eventsFor(order.id);
 
-      const stale = service.updateStatus(order.id, { status: 'PENDING', version: 1 });
-      await expect(stale).rejects.toBeInstanceOf(VersionConflictError);
-      await expect(stale).rejects.toMatchObject({
-        code: 'VERSION_CONFLICT',
-        details: { currentVersion: 2, currentStatus: 'IN_PROGRESS' },
-      });
+      const attempt = service.updateStatus(order.id, { status: to, version: order.version });
+
+      await expect(attempt).rejects.toBeInstanceOf(InvalidTransitionError);
+      await expect(attempt).rejects.toMatchObject({ code: 'INVALID_TRANSITION', details: { from, to } });
+      expect(await storedOrder(order.id)).toEqual({ status: from, version: order.version });
+      expect(await eventsFor(order.id)).toEqual(eventsBefore);
     });
 
-    it('rejects PENDING -> COMPLETED and any move out of COMPLETED with INVALID_TRANSITION', async () => {
-      const order = await service.create(input);
-      await expect(service.updateStatus(order.id, { status: 'COMPLETED', version: 1 })).rejects.toBeInstanceOf(
-        InvalidTransitionError,
-      );
+    it.each(rowsWith('noop'))('%s -> %s returns the current order without checking the version', async (from, to) => {
+      const order = await orderIn(from);
+      const eventsBefore = await eventsFor(order.id);
 
-      await service.updateStatus(order.id, { status: 'IN_PROGRESS', version: 1 });
-      await service.updateStatus(order.id, { status: 'COMPLETED', version: 2 });
-      await expect(service.updateStatus(order.id, { status: 'IN_PROGRESS', version: 3 })).rejects.toMatchObject({
-        code: 'INVALID_TRANSITION',
-        details: { allowedTransitions: [] },
+      await expect(service.updateStatus(order.id, { status: to, version: 999 })).resolves.toMatchObject({
+        status: from,
+        version: order.version,
       });
+      expect(await eventsFor(order.id)).toEqual(eventsBefore);
     });
 
     it('rejects an unknown order with NOT_FOUND', async () => {
       await expect(service.updateStatus(424242, { status: 'IN_PROGRESS', version: 1 })).rejects.toMatchObject({
         code: 'NOT_FOUND',
       });
+    });
+  });
+
+  describe('updateStatus optimistic locking', () => {
+    it.each([
+      ['behind', -1],
+      ['ahead of', +1],
+    ])('a version %s the stored one throws VersionConflictError and writes nothing', async (_, offset) => {
+      const order = await orderIn('IN_PROGRESS'); // version 2
+      const eventsBefore = await eventsFor(order.id);
+
+      const attempt = service.updateStatus(order.id, { status: 'COMPLETED', version: order.version + offset });
+
+      await expect(attempt).rejects.toBeInstanceOf(VersionConflictError);
+      await expect(attempt).rejects.toMatchObject({
+        code: 'VERSION_CONFLICT',
+        details: { currentVersion: 2, currentStatus: 'IN_PROGRESS' },
+      });
+      expect(await storedOrder(order.id)).toEqual({ status: 'IN_PROGRESS', version: 2 });
+      expect(await eventsFor(order.id)).toEqual(eventsBefore);
+    });
+
+    it('checks the version before the transition rule', async () => {
+      // Stale AND illegal: the client must be told to reload first, not that the move is illegal.
+      const order = await orderIn('COMPLETED'); // version 3
+      await expect(service.updateStatus(order.id, { status: 'PENDING', version: 1 })).rejects.toBeInstanceOf(
+        VersionConflictError,
+      );
     });
 
     it('lets two identical concurrent requests both succeed with exactly one event', async () => {

@@ -14,6 +14,10 @@ export class ValidationError extends DomainError {
   }
 }
 
+/** Flattens zod issues into the `details` shape used by ValidationError. */
+export const zodIssues = (zodError) =>
+  zodError.issues.map((i) => ({ path: i.path.join('.'), message: i.message }));
+
 export class NotFoundError extends DomainError {
   constructor(message, details) {
     super('NOT_FOUND', message, details);
