@@ -2,7 +2,9 @@
   "name": "production-orders-api",
   "private": true,
   "type": "module",
-  "engines": { "node": "22.x" },
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "start": "node src/server.js",
     "migrate": "node src/migrate.js",
@@ -17,6 +19,6 @@
   },
   "devDependencies": {
     "supertest": "^7.0.0",
-    "vitest": "^3.0.0"
+    "vitest": "^5.1.2"
   }
 }
